@@ -1,9 +1,8 @@
 # PayLink (MoPay) — Requirements Pack, Phase 1
 
-> Status: FINAL for Phase 1 design handoff. All decisions are locked in section 6.
 > Stack: NestJS (TypeScript), Node 24, PostgreSQL 17, Docker Compose, GitHub Actions.
 
-## 1. Problem summary (rewrite in your own words before submitting)
+## 1. Problem summary
 
 PayLink is a bill-payment and wallet backend for Egypt. Customers (and agents at shops) pay electricity, water, mobile top-up and internet bills from a wallet. PayLink earns a service fee per payment and pays agents a commission.
 
@@ -23,20 +22,16 @@ Because PayLink holds customer money, the system must be correct when things go 
 
 ## 3. Naming conventions (use these exact names in every diagram and in code)
 
-### Canonical entities (locked for this pack)
+### Entities (use these names in every diagram and in code)
 
-`Customer`, `Agent`, `Wallet`, `LedgerEntry`, `Payment`, `PaymentAttempt`, `Biller`, `Refund`, `AuditLog`.
+`User(role)`, `Wallet`, `LedgerEntry`, `Payment`, `PaymentAttempt`, `Biller`, `BillerService`, `FeeRule`, `Refund`, `AuditLog`, `Notification`, `AccountBlock`, `SettlementFile`, `ReconciliationItem`, `Inquiry`.
 
-- `Customer` and `Agent` are roles on one `User` table (`CUSTOMER`, `AGENT`, `SUPPORT`, `ADMIN`; see D-18). Use the domain names above in stories and diagrams.
+- `User.role` is `CUSTOMER`, `AGENT`, `SUPPORT` or `ADMIN`. "Customer" and "Agent" in the stories are roles of `User`, not separate tables (D-18).
+- `PaymentAttempt` is one row per call to a biller: the initial send, each re-query and each callback.
 - `Payment` has `initiated_by_user_id` (the requester) and `payer_wallet_id` (the wallet actually charged). `Payment.idempotencyKey` is **unique per requester** via `UNIQUE(initiated_by_user_id, idempotency_key)` on `Payment`, not an entity (see D-14).
 - `availableBalance` and `heldBalance` are **derived from `LedgerEntry` rows**. There is no balance column to overwrite.
 
-### Supporting concepts (describe in text; do not draw as extra top-level entities)
-
-`Hold` — funds reserved by a `HELD` ledger entry until the payment reaches `Completed` or `Failed`.
-`Inquiry` — the 10-minute amount and fee snapshot used by the payment (D-6).
-`BillerService`, `FeeRule`, `Commission` — a fee calculation credited as a `LedgerEntry`.
-`Notification`, `AccountBlock` (AUTO or MANUAL, D-5), `PaymentEvent` (a lifecycle transition with timestamp and reason), `SettlementFile`, `ReconciliationItem`.
+Supporting concepts (`Hold`, `Commission`, `PaymentEvent`) appear in the ER where needed and as simple classes in code. `Hold` is a reservation recorded as `LedgerEntry` rows; `Commission` is 40% of the fee credited as a `LedgerEntry`; `PaymentEvent` is a lifecycle transition with a timestamp and reason.
 
 Payment states (exact): `Initiated, FundsHeld, SentToBiller, Completed, Failed, Unknown, Rejected, Refunded`.
 
@@ -135,7 +130,7 @@ As the business, I want fees calculated by configurable rules.
 
 ### US-17 Agent payments and commission (FR-17, Should)
 As an agent, I want to pay on behalf of a customer and earn commission.
-- Given an agent-initiated payment with fee 2.50, when it completes, then the agent's float is debited amount plus fee, the customer's wallet is unchanged, and 1.00 (40% of the fee) is credited to the agent's wallet (D-8).
+- Given an agent-initiated payment with fee 2.50, when it completes, then the agent's wallet is debited amount plus fee, the customer's wallet is unchanged, and 1.00 (40% of the fee) is credited to the agent's wallet (D-8).
 - Given the payment fails, when it is Failed, then no commission is credited.
 - Given a promotion makes the fee 0, when the payment completes, then the commission is 0.
 
@@ -181,13 +176,13 @@ As an auditor, I want every money movement and admin action recorded.
 ### US-26 Reconciliation (FR-26, Should)
 As support, I want a nightly comparison with settlement files.
 - Given a settlement file listing a payment PayLink has as Failed, when reconciliation runs, then the difference is flagged MISMATCH in the report.
-- Given an Unknown payment absent from the settlement file, when reconciliation runs, then it becomes Failed and its hold is released.
+- Given an Unknown payment absent from the settlement file, when reconciliation runs, then it becomes Failed, then Refunded when the hold is released.
 - Given matching records, when reconciliation runs, then they are counted as MATCHED.
 
 ### US-27 Refund a completed payment (FR-27, Could)
-As a customer, I want to request a refund and have support approve it.
+As a payer (customer or agent), I want to request a refund and have support approve it.
 - Given a Completed payment, when I request a refund, then a Refund in PENDING is created and no money moves.
-- Given support approves it, when approval is saved, then compensating ledger entries return amount plus fee, any commission is reversed and the payment state stays Completed (see D-9).
+- Given support approves it, when approval is saved, then compensating ledger entries return amount plus fee to the payer (customer or agent), any commission is reversed and the payment state stays Completed (see D-9).
 
 ### US-28 Daily totals (FR-28, Could)
 As an admin, I want daily totals.
@@ -221,8 +216,8 @@ Total: 33 stories (28 from the brief + 5 extra).
 
 | ID | Quality | Target | How measured |
 |---|---|---|---|
-| NFR-1 | Correctness | 0 double charges and 0 negative balances in the duplicate and concurrency tests (at least 1,000 concurrent requests across 50 wallets) | Automated test, run in CI |
-| NFR-2 | Performance | 100 payments/s sustained for 60 s against mock billers; PayLink-side p95 latency under 300 ms (biller delay excluded) | Load test report (k6 or autocannon) |
+| NFR-1 | Correctness | 0 double charges and 0 negative balances in the duplicate and concurrency tests (at least 1,000 concurrent requests across 50 wallets) | Automated test, run in CI. Tests use a config override for the daily and velocity limits, or enough accounts, so the limits under test do not reject the load |
+| NFR-2 | Performance | 100 payments/s sustained for 60 s against mock billers; PayLink-side p95 latency under 300 ms (biller delay excluded) | Load test report (k6 or autocannon). At 5 payments/min per account the test needs at least 1,200 accounts; use a config override or that many accounts |
 | NFR-3 | Resilience | With AquaCo mock down, ElectroCo success rate at least 99% and p95 latency not more than 20% worse | Fault-injection test |
 | NFR-4 | Modifiability | Adding a biller changes 0 files outside the Biller Integration module and configuration | `git diff --stat` shown in report |
 | NFR-5 | Auditability | 100% of ledger entries and admin actions have an AuditLog row (who, when, why) | Test comparing counts |
@@ -234,28 +229,28 @@ Total: 33 stories (28 from the brief + 5 extra).
 
 | # | Question / ambiguity | Decision | Why |
 |---|---|---|---|
-| D-1 | Does the daily limit count in-flight payments? | Count bill amounts of payments in FundsHeld, SentToBiller, Unknown and Completed; not Failed, Rejected or Refunded | Held money may still be spent; failed money is returned |
+| D-1 | Does the daily limit count in-flight payments? | Count bill amounts of payments in FundsHeld, SentToBiller, Unknown and Completed; not Failed, Rejected or Refunded. For agent-initiated payments the same rule applies to the agent's own configurable daily limit (D-8) | Held money may still be spent; failed money is returned |
 | D-2 | When does "daily" reset? | Midnight Africa/Cairo time | Users are in Egypt |
 | D-3 | Do limits and min/max include the fee? | No, they apply to the bill amount only | The brief states limits on payments, fees are separate |
 | D-4 | Do rejected attempts count in the velocity rule? | Yes, every new attempt counts; replays with the same idempotency key do not | Protects against rapid-fire probing |
 | D-5 | Velocity block vs support block | Two block types: AUTO (expires after 10 min) and MANUAL (stays until support unblocks) | Different lifetimes |
 | D-6 | Is the fee fixed at inquiry time? | Yes. The inquiry stores amount and fee, valid 10 minutes (configurable); payment uses that snapshot | Customer pays what they saw |
 | D-7 | Commission when a promotion makes the fee 0? | Commission is 40% of the fee actually charged, so 0 | Matches the stated rule |
-| D-8 | How does an agent payment work with cash? | An agent-initiated payment is debited from the agent's float wallet; the customer's wallet is not charged. Commission is still 40% of the fee, credited on completion | Keeps the cash movement in one wallet; the agent is the payer, so agent limits and velocity apply |
-| D-9 | Completed is final, but FR-27 refunds completed payments | Model FR-27 as a separate Refund record with compensating ledger entries that return amount plus fee and reverse the 40% commission; the payment stays Completed. If the agent's available balance cannot cover the reversal, block the refund and surface it to support | Respects the life cycle table and the zero-negative-balance rule |
+| D-8 | How does an agent payment work with cash? | An agent-initiated payment is debited from the agent's wallet; the customer's wallet is not charged. Commission is still 40% of the fee, credited on completion. Agents are created VERIFIED (D-19), have one wallet, and "float" means that wallet's available balance. Their daily limit is configurable (default 30,000 EGP) and their velocity setting is configurable (default: no velocity rule for agents) | Keeps the cash movement in one wallet; since the agent is the payer (D-14), the limits must be defined for agents too |
+| D-9 | Completed is final, but FR-27 refunds completed payments | Model FR-27 as a separate Refund record with compensating ledger entries that return amount plus fee to the payer (customer or agent) and reverse the 40% commission; the payment stays Completed. If the agent's available balance cannot cover the reversal, block the refund and surface it to support | Respects the life cycle table and the zero-negative-balance rule |
 | D-10 | Can the customer cancel an Unknown payment? | No; money stays held until the biller answers or reconciliation decides | Brief forbids refunding when unsure |
 | D-11 | TopUpNet replies "accepted" but the life cycle has no pending state | Payment stays SentToBiller until the callback; if no callback in 30 min (configurable), it becomes Unknown | The 10 s timeout does not fit async billers |
 | D-12 | What if no settlement file arrives for an Unknown payment? | It stays Unknown and a support alert is raised; no automatic refund | Never refund unless sure |
 | D-13 | NetCo has no live inquiry | Optional. The adapter interface marks inquiry as an optional capability; NetCo is designed but built only if time allows | Brief says NetCo is optional |
 | D-14 | Idempotency key scope | Unique per requester: `UNIQUE(initiated_by_user_id, idempotency_key)` on `Payment`, with a hash of the request stored on the same row. Same requester, same key and same body returns the stored result (including a stored Rejected result). Same key with a different body returns 409 IDEMPOTENCY_KEY_REUSED. A different requester may reuse the same key string. A key is used up only once a Payment row exists, so a 400 validation error does not consume it | The requester may be a customer or an agent (D-8), and one user's key must never block or reveal another user's payment. The database constraint settles the race: one of two identical inserts fails and that request returns the first result |
-| D-15 | Money precision and rounding | `NUMERIC(18,2)` in the database, decimal type in code, percentage fees rounded half-up to 2 decimals, EGP only; piaster conversion only inside the ElectroCo v2 adapter | No floating point; exact to the piaster, which is the smallest EGP unit |
+| D-15 | Money precision and rounding | `NUMERIC(18,2)` in the database, decimal type in code; percentage fees rounded half-up to 2 decimals, and commission rounded half-up to 2 decimals (40% of fee 2.26 is 0.904, charged as 0.90); EGP only; piaster conversion only inside the ElectroCo v2 adapter | No floating point; exact to the piaster, which is the smallest EGP unit |
 | D-16 | Are Rejected payments stored? | Yes, with reason | Needed for velocity rule, support and audit |
 | D-17 | How are fee income and agent commission recorded? | Double-entry ledger with system accounts (FEE_INCOME, BILLER_CLEARING) alongside customer and agent wallets | Every movement balances and is auditable |
 | D-18 | Roles | One `User` table with role CUSTOMER, AGENT, SUPPORT or ADMIN | Simple and enough for the brief |
-| D-19 | Who verifies a customer? | Admin (simulated verification) | Brief gives no process |
+| D-19 | Who verifies a customer? | Admin (simulated verification). Agents are created VERIFIED | Brief gives no process; agents need the higher limit from D-8 |
 | D-20 | Should the customer be told about Unknown? | Yes, one message that the payment is being processed | Hard case 2 requires it |
 
-All decisions in this table are locked for Phase 1; there are no open blockers for the design handoff. D-8, D-9 and D-11 are team decisions where the brief is silent.
+D-8, D-9 and D-11 are decisions made where the brief is silent.
 
 ## 7. Hard cases to stories to tests
 
@@ -269,11 +264,3 @@ All decisions in this table are locked for Phase 1; there are no open blockers f
 | 6 Duplicate callback | US-14 | Completed once, duplicate logged |
 | 7 Settlement mismatch | US-26 | Flagged in report |
 | 8 New biller added | US-15, NFR-4 | Diff touches only integration and config |
-
-## 8. Technical constraints carried from the brief (section 3.4)
-
-- Stack is fixed: NestJS with TypeScript, Node 24, PostgreSQL 17, Docker Compose and GitHub Actions.
-- The relational schema has at least 10 tables; schema migrations live in the repository.
-- At least 20 REST endpoints are documented with OpenAPI, plus one asynchronous notification channel.
-- Only Notifications and Reconciliation are planned to evolve to event-driven components in Phase 2;
-  the six core modules stay inside one transaction boundary.
