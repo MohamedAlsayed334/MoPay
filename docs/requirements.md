@@ -28,7 +28,7 @@ Because PayLink holds customer money, the system must be correct when things go 
 `Customer`, `Agent`, `Wallet`, `LedgerEntry`, `Payment`, `PaymentAttempt`, `Biller`, `Refund`, `AuditLog`.
 
 - `Customer` and `Agent` are roles on one `User` table (`CUSTOMER`, `AGENT`, `SUPPORT`, `ADMIN`; see D-18). Use the domain names above in stories and diagrams.
-- `Payment.idempotencyKey` is **unique per customer** via `UNIQUE(customer_id, idempotency_key)` on `Payment`, not an entity (see D-14).
+- `Payment` has `initiated_by_user_id` (the requester) and `payer_wallet_id` (the wallet actually charged). `Payment.idempotencyKey` is **unique per requester** via `UNIQUE(initiated_by_user_id, idempotency_key)` on `Payment`, not an entity (see D-14).
 - `availableBalance` and `heldBalance` are **derived from `LedgerEntry` rows**. There is no balance column to overwrite.
 
 ### Supporting concepts (describe in text; do not draw as extra top-level entities)
@@ -96,6 +96,8 @@ As a customer, I want to pay a bill from my wallet.
 As a customer on a slow network, I want repeated requests to be safe.
 - Given a payment created with idempotency key K, when the same request with K arrives again, then no new payment or ledger entry is created and the original result is returned.
 - Given key K reused with a different amount or bill, when it arrives, then it is rejected with 409 IDEMPOTENCY_KEY_REUSED.
+- Given two different users send the same key, then two separate payments are created.
+- Given the stored result is Rejected, when the same request replays, then Rejected is returned and the client must use a new key to retry.
 
 ### US-11 Payment life cycle (FR-11, Must)
 As the business, I want only the allowed state transitions.
@@ -245,7 +247,7 @@ Total: 33 stories (28 from the brief + 5 extra).
 | D-11 | TopUpNet replies "accepted" but the life cycle has no pending state | Payment stays SentToBiller until the callback; if no callback in 30 min (configurable), it becomes Unknown | The 10 s timeout does not fit async billers |
 | D-12 | What if no settlement file arrives for an Unknown payment? | It stays Unknown and a support alert is raised; no automatic refund | Never refund unless sure |
 | D-13 | NetCo has no live inquiry | Optional. The adapter interface marks inquiry as an optional capability; NetCo is designed but built only if time allows | Brief says NetCo is optional |
-| D-14 | Idempotency key scope | Unique per customer as `UNIQUE(customer_id, idempotency_key)` on `Payment`, with a hash of the request stored on the same row; reusing a key with a different body gives 409 IDEMPOTENCY_KEY_REUSED. Two different customers may use the same key string | Prevents replay for a caller without false conflicts between customers |
+| D-14 | Idempotency key scope | Unique per requester: `UNIQUE(initiated_by_user_id, idempotency_key)` on `Payment`, with a hash of the request stored on the same row. Same requester, same key and same body returns the stored result (including a stored Rejected result). Same key with a different body returns 409 IDEMPOTENCY_KEY_REUSED. A different requester may reuse the same key string. A key is used up only once a Payment row exists, so a 400 validation error does not consume it | The requester may be a customer or an agent (D-8), and one user's key must never block or reveal another user's payment. The database constraint settles the race: one of two identical inserts fails and that request returns the first result |
 | D-15 | Money precision and rounding | `NUMERIC(18,2)` in the database, decimal type in code, percentage fees rounded half-up to 2 decimals, EGP only; piaster conversion only inside the ElectroCo v2 adapter | No floating point; exact to the piaster, which is the smallest EGP unit |
 | D-16 | Are Rejected payments stored? | Yes, with reason | Needed for velocity rule, support and audit |
 | D-17 | How are fee income and agent commission recorded? | Double-entry ledger with system accounts (FEE_INCOME, BILLER_CLEARING) alongside customer and agent wallets | Every movement balances and is auditable |
