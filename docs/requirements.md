@@ -24,14 +24,16 @@ Because PayLink holds customer money, the system must be correct when things go 
 
 ### Entities (use these names in every diagram and in code)
 
-`User(role)`, `Wallet`, `LedgerEntry`, `Payment`, `PaymentAttempt`, `Biller`, `BillerService`, `FeeRule`, `Refund`, `AuditLog`, `Notification`, `AccountBlock`, `SettlementFile`, `ReconciliationItem`, `Inquiry`.
+`User(role)`, `Wallet`, `LedgerEntry`, `Payment`, `PaymentAttempt`, `PaymentEvent`, `Biller`, `BillerService`, `FeeRule`, `ConfigSetting`, `Refund`, `AuditLog`, `Notification`, `AccountBlock`, `SettlementFile`, `ReconciliationItem`, `Inquiry`. These 17 entities are the tables shown in the ER.
 
 - `User.role` is `CUSTOMER`, `AGENT`, `SUPPORT` or `ADMIN`. "Customer" and "Agent" in the stories are roles of `User`, not separate tables (D-18).
 - `PaymentAttempt` is one row per call to a biller: the initial send, each re-query and each callback.
 - `Payment` has `initiated_by_user_id` (the requester) and `payer_wallet_id` (the wallet actually charged). `Payment.idempotencyKey` is **unique per requester** via `UNIQUE(initiated_by_user_id, idempotency_key)` on `Payment`, not an entity (see D-14).
 - `availableBalance` and `heldBalance` are **derived from `LedgerEntry` rows**. There is no balance column to overwrite.
 
-Supporting concepts (`Hold`, `Commission`, `PaymentEvent`) appear in the ER where needed and as simple classes in code. `Hold` is a reservation recorded as `LedgerEntry` rows; `Commission` is 40% of the fee credited as a `LedgerEntry`; `PaymentEvent` is a lifecycle transition with a timestamp and reason.
+Supporting concepts (`Hold`, `Commission`) appear in the ER where needed and as simple classes in code. `Hold` is a reservation recorded as `LedgerEntry` rows; `Commission` is 40% of the fee credited as a `LedgerEntry`.
+- `PaymentEvent` is a table with one row per allowed lifecycle transition, including timestamp and reason (US-11, US-20).
+- `ConfigSetting` stores editable fee and limit values with an audit trail (US-24, NFR-8).
 
 Payment states (exact): `Initiated, FundsHeld, SentToBiller, Completed, Failed, Unknown, Rejected, Refunded`.
 
