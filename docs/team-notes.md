@@ -18,7 +18,7 @@ Process and architecture decisions. Product decisions are in `docs/requirements.
 | Q10 | Ports-and-adapters inside a modular monolith: `Controller -> Use-case service -> Repository port -> Adapter`, plus a `BillerGateway` interface. |
 | Q11 | TypeORM for Phase 2. Draw consistently now; do not install in Phase 1. |
 | Q12 | See `docs/requirements.md` §6, D-15, for money precision, decimal types and rounding. |
-| Q13 | **Plan only:** 8 modules (the six kept in the monolith listed in §2, plus `Notifications` and `Reconciliation`) and 5 patterns (Adapter, Factory, Strategy, State, Chain of Responsibility). Not built or drawn in Phase 1. |
+| Q13 | **Design now, build in Phase 2:** 8 modules (the six kept in the monolith listed in §2, plus `Notifications` and `Reconciliation`) and 6 patterns (Adapter, Factory, Strategy, State, Chain of Responsibility, Observer). The architecture diagram is drawn in Phase 1; the code is not. |
 | Q14 | **Plan only:** `OutboxEvent` table and `EventPublisher` interface for the Phase 2 broker evolution. No broker in Phase 1 compose. `OutboxEvent` is not one of the 17 tables in §4 and must not appear in the Phase 1 ER. |
 | Q15 | Dockerfile: multi-stage `node:24-alpine`, non-root runtime, `npm ci` + `npm run build`, `CMD ["node","dist/main.js"]`. CI job named `build`, triggers push (all branches) + PR to `main`; steps `npm ci`, `npm run lint`, `npm run build`, `npm test -- --watch=false --runInBand`, `docker compose config -q`. No Docker build in CI. |
 | Q16 | PDF later via locally installed pandoc + TeX: combine docs into `docs/report.md`, render `docs/paylink-phase1.pdf`, embed rendered PNGs of the six diagrams. |
