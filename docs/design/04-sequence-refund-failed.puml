@@ -1,0 +1,67 @@
+@startuml 04-sequence-refund-failed
+title PayLink - Sequence: refund a failed payment
+skinparam shadowing false
+skinparam defaultFontSize 11
+skinparam sequenceMessageAlign center
+autonumber
+
+actor "Customer or Agent\n(payer)" as C
+participant "AquaCo" as AQ
+participant "BillerGateway\n(AquaCo adapter)" as BG
+participant "Reconciliation /\nScheduler" as RE
+participant "ApplyBillerResult\n(Payment Processing)" as PP
+participant "Accounts\nand Wallet" as AW
+participant "Event\npublisher" as EV
+participant "Notifications" as NO
+participant "SMS provider" as SMS
+
+note over PP
+  Payment is in SentToBiller or Unknown.
+  Funds are held: AVAILABLE -352.50, HELD +352.50.
+end note
+
+== Trigger: the biller did not receive the payment ==
+alt AquaCo refuses (hard case 3)
+  AQ --> BG : error code (for example amount above the bill)
+  BG -> BG : map biller code to PayLink reason
+  BG -> PP : applyBillerResult(reference, REFUSED, reason)
+else Unknown payment resolved later
+  RE -> PP : applyBillerResult(reference, REFUSED or NOT_FOUND)
+  note right of RE
+    Sources: re-query after 1, 5, 15 min, the biller callback,
+    or reconciliation finding no payment in the settlement file.
+    Never refunded while the biller's answer is still unclear.
+  end note
+end
+
+== One DB transaction ==
+PP -> PP : load Payment and lock it
+alt state is already final (duplicate or late answer)
+  PP --> PP : ignore and log, nothing changes
+else SentToBiller or Unknown
+  PP -> PP : -> Failed + PaymentEvent (reason)
+  PP -> AW : releaseHold(paymentId)
+  AW -> AW : lock wallet row (SELECT ... FOR UPDATE)
+  AW -> AW : ledger entries: HELD -352.50, AVAILABLE +352.50
+  AW --> PP : released
+  PP -> PP : Failed -> Refunded + PaymentEvent
+  PP -> PP : write AuditLog (who: system, why: reason)
+end
+
+== After commit: notify the customer ==
+PP -> EV : publish PaymentFailed(reason) and PaymentRefunded
+EV -> NO : notify
+NO -> NO : build message from template with the clear reason
+NO -> SMS : send SMS
+alt provider is down
+  SMS --> NO : error
+  NO -> NO : retry up to 3 times, then status UNDELIVERED
+  note right of NO
+    The payment stays Refunded; a failed message
+    never changes the money (hard case 5).
+  end note
+else sent
+  SMS --> NO : delivered
+  NO --> C : SMS and push: payment failed, money returned
+end
+@enduml
