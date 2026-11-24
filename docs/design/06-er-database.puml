@@ -1,0 +1,273 @@
+@startuml 06-er-database
+title PayLink - ER diagram (PostgreSQL, 17 tables)
+skinparam shadowing false
+skinparam defaultFontSize 11
+hide circle
+skinparam linetype ortho
+skinparam entity {
+  BackgroundColor #FFFFFF
+  BorderColor #1F3A5F
+}
+
+entity users {
+  * id : uuid <<PK>>
+  --
+  * phone : varchar(20) <<UQ>>
+  email : varchar(120) <<UQ>>
+  * password_hash : varchar(100)
+  * full_name : varchar(120)
+  * role : varchar(10)
+  * verification_level : varchar(10)
+  * created_at : timestamptz
+}
+
+entity wallets {
+  * id : uuid <<PK>>
+  --
+  owner_user_id : uuid <<FK,UQ>>
+  * kind : varchar(6)
+  system_code : varchar(20) <<UQ>>
+  * currency : char(3)
+  * created_at : timestamptz
+}
+
+entity ledger_entries {
+  * id : uuid <<PK>>
+  --
+  * transaction_id : uuid
+  * wallet_id : uuid <<FK>>
+  * bucket : varchar(9)
+  * amount : numeric(18,2)
+  * type : varchar(12)
+  payment_id : uuid <<FK>>
+  refund_id : uuid <<FK>>
+  * created_at : timestamptz
+}
+
+entity payments {
+  * id : uuid <<PK>>
+  --
+  * reference : varchar(30) <<UQ>>
+  * initiated_by_user_id : uuid <<FK>>
+  * payer_wallet_id : uuid <<FK>>
+  * biller_service_id : uuid <<FK>>
+  * inquiry_id : uuid <<FK,UQ>>
+  * account_ref : varchar(40)
+  * amount : numeric(18,2)
+  * fee : numeric(18,2)
+  * total : numeric(18,2)
+  * state : varchar(12)
+  reason : varchar(60)
+  * idempotency_key : varchar(64)
+  * request_hash : char(64)
+  * created_at : timestamptz
+  * updated_at : timestamptz
+}
+
+entity payment_events {
+  * id : uuid <<PK>>
+  --
+  * payment_id : uuid <<FK>>
+  from_state : varchar(12)
+  * to_state : varchar(12)
+  reason : varchar(60)
+  * created_at : timestamptz
+}
+
+entity payment_attempts {
+  * id : uuid <<PK>>
+  --
+  * payment_id : uuid <<FK>>
+  * attempt_type : varchar(10)
+  request_payload : jsonb
+  response_payload : jsonb
+  biller_error_code : varchar(30)
+  * outcome : varchar(10)
+  duration_ms : integer
+  * created_at : timestamptz
+}
+
+entity inquiries {
+  * id : uuid <<PK>>
+  --
+  * user_id : uuid <<FK>>
+  * biller_service_id : uuid <<FK>>
+  * account_ref : varchar(40)
+  * amount : numeric(18,2)
+  * fee : numeric(18,2)
+  * total : numeric(18,2)
+  biller_reference : varchar(60)
+  * expires_at : timestamptz
+  * created_at : timestamptz
+}
+
+entity refunds {
+  * id : uuid <<PK>>
+  --
+  * payment_id : uuid <<FK>>
+  * requested_by_user_id : uuid <<FK>>
+  decided_by_user_id : uuid <<FK>>
+  * status : varchar(10)
+  * amount : numeric(18,2)
+  * fee_amount : numeric(18,2)
+  reason : varchar(200)
+  * created_at : timestamptz
+  decided_at : timestamptz
+}
+
+entity billers {
+  * id : uuid <<PK>>
+  --
+  * code : varchar(20) <<UQ>>
+  * name : varchar(80)
+  * protocol : varchar(12)
+  * active : boolean
+}
+
+entity biller_services {
+  * id : uuid <<PK>>
+  --
+  * biller_id : uuid <<FK>>
+  * code : varchar(30) <<UQ>>
+  * name : varchar(80)
+  * category : varchar(14)
+  * input_fields : jsonb
+  * min_amount : numeric(18,2)
+  * max_amount : numeric(18,2)
+  * active : boolean
+}
+
+entity fee_rules {
+  * id : uuid <<PK>>
+  --
+  * biller_service_id : uuid <<FK>>
+  * fee_type : varchar(10)
+  fixed_amount : numeric(18,2)
+  percentage : numeric(6,3)
+  min_fee : numeric(18,2)
+  tier_threshold : numeric(18,2)
+  low_fee : numeric(18,2)
+  high_fee : numeric(18,2)
+  starts_at : timestamptz
+  ends_at : timestamptz
+  * priority : integer
+  * active : boolean
+}
+
+entity config_settings {
+  * key : varchar(60) <<PK>>
+  --
+  * value : varchar(200)
+  * updated_by : uuid <<FK>>
+  * updated_at : timestamptz
+}
+
+entity account_blocks {
+  * id : uuid <<PK>>
+  --
+  * user_id : uuid <<FK>>
+  * block_type : varchar(6)
+  * reason : varchar(120)
+  * starts_at : timestamptz
+  expires_at : timestamptz
+  created_by_user_id : uuid <<FK>>
+  lifted_at : timestamptz
+}
+
+entity notifications {
+  * id : uuid <<PK>>
+  --
+  payment_id : uuid <<FK>>
+  * recipient_user_id : uuid <<FK>>
+  * channel : varchar(5)
+  * template : varchar(40)
+  * message : text
+  * status : varchar(12)
+  * attempts : smallint
+  last_error : varchar(200)
+  * created_at : timestamptz
+  sent_at : timestamptz
+}
+
+entity settlement_files {
+  * id : uuid <<PK>>
+  --
+  * biller_id : uuid <<FK>>
+  * business_date : date
+  * file_name : varchar(120)
+  * row_count : integer
+  * uploaded_at : timestamptz
+}
+
+entity reconciliation_items {
+  * id : uuid <<PK>>
+  --
+  * settlement_file_id : uuid <<FK>>
+  payment_id : uuid <<FK>>
+  * biller_reference : varchar(60)
+  * biller_amount : numeric(18,2)
+  paylink_state : varchar(12)
+  * result : varchar(10)
+  * created_at : timestamptz
+}
+
+entity audit_logs {
+  * id : uuid <<PK>>
+  --
+  actor_user_id : uuid <<FK>>
+  * action : varchar(40)
+  * entity_type : varchar(40)
+  * entity_id : uuid
+  * reason : varchar(200)
+  details : jsonb
+  * created_at : timestamptz
+}
+
+users |o--|| wallets : owns
+wallets ||--o{ ledger_entries
+payments |o--o{ ledger_entries
+refunds |o--o{ ledger_entries
+users ||--o{ payments : initiated_by
+wallets ||--o{ payments : payer
+biller_services ||--o{ payments
+inquiries ||--o| payments
+payments ||--o{ payment_events
+payments ||--o{ payment_attempts
+payments ||--o{ refunds
+users ||--o{ inquiries
+biller_services ||--o{ inquiries
+users ||--o{ refunds : requested_by
+billers ||--|{ biller_services
+biller_services ||--o{ fee_rules
+users ||--o{ config_settings : updated_by
+users ||--o{ account_blocks
+payments |o--o{ notifications
+users ||--o{ notifications : recipient
+billers ||--o{ settlement_files
+settlement_files ||--o{ reconciliation_items
+payments |o--o{ reconciliation_items
+users |o--o{ audit_logs : actor
+
+note right of payments
+  UNIQUE (initiated_by_user_id, idempotency_key)  (D-14)
+  The key is scoped to the requester, so two users
+  may reuse the same key string.
+end note
+
+note right of wallets
+  No balance column. Available and held balances are
+  SUM(ledger_entries.amount) grouped by bucket.
+  A payment locks the wallet row (SELECT ... FOR UPDATE)
+  to stop concurrent overspending.
+end note
+
+note right of ledger_entries
+  amount is signed. Rows sharing one transaction_id
+  sum to zero (double entry). Money is numeric(18,2),
+  never float. Rows are insert-only.
+end note
+
+note bottom of settlement_files
+  UNIQUE (biller_id, business_date)
+end note
+@enduml
