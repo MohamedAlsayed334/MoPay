@@ -12,7 +12,7 @@ Process and architecture decisions. Product decisions are in `docs/requirements.
 | Q4 | Credentials are placeholders in `.env.example`; real values only in untracked `.env`. Never paste real secrets into AI tools. |
 | Q5 | `GET /health` returns `{ "status": "ok" }`. No DB ping, no global `/api` prefix in Phase 1. |
 | Q6 | `docs/prompt-log.md` is opened with the required header and a row for the planning session itself. Every teammate appends their own rows. |
-| Q7 | No Docker image for PDF rendering. Markdown is the source of truth; PDF is produced locally later with pandoc + TeX. `phase-1` tag is the final action after green CI and a prompt log with at least 5 entries, including 2 where the first AI answer was wrong and the prompt was improved (brief section 5, "Prompt log"). |
+| Q7 | No Docker image for PDF rendering. Markdown is the source of truth; the PDF and DOCX are exported locally and committed in `docs/`. `phase-1` tag is the final action after green CI and a prompt log with at least 5 entries, including 2 where the first AI answer was wrong and the prompt was improved (brief section 5, "Prompt log"). |
 | Q8 | Bootstrap commit directly on `main` (README + docs skeleton), pushed to create the remote branch. All later work goes through PRs. App scaffold arrived in PR #1 from `devops/foundation`. |
 | Q9 | See `docs/requirements.md` §3 for the canonical entity names, the requester-scoped idempotency key and the derived-balance rule. |
 | Q10 | Ports-and-adapters inside a modular monolith: `Controller -> Use-case service -> Repository port -> Adapter`, plus a `BillerGateway` interface. |
@@ -21,7 +21,7 @@ Process and architecture decisions. Product decisions are in `docs/requirements.
 | Q13 | **Design now, build in Phase 2:** 8 modules (the six kept in the monolith listed in §2, plus `Notifications` and `Reconciliation`) and 6 patterns (Adapter, Factory, Strategy, State, Chain of Responsibility, Observer). The architecture diagram is drawn in Phase 1; the code is not. |
 | Q14 | **Plan only:** `OutboxEvent` table and `EventPublisher` interface for the Phase 2 broker evolution. No broker in Phase 1 compose. `OutboxEvent` is not one of the 17 tables in §4 and must not appear in the Phase 1 ER. |
 | Q15 | Dockerfile: multi-stage `node:24-alpine`, non-root runtime, `npm ci` + `npm run build`, `CMD ["node","dist/main.js"]`. CI job named `build`, triggers push (all branches) + PR to `main`; steps `npm ci`, `npm run lint`, `npm run build`, `npm test -- --watch=false --runInBand`, `docker compose config -q`. No Docker build in CI. |
-| Q16 | PDF later via locally installed pandoc + TeX: combine docs into `docs/report.md`, render `docs/paylink-phase1.pdf`, embed rendered PNGs of the six diagrams. |
+| Q16 | Exports are committed as `docs/paylink-phase1.pdf` and `docs/paylink-phase1.docx`. Markdown is the source of truth; re-export both after any docs change. The PlantUML sources and PNG previews for diagrams 01–07 are in `docs/design/`. |
 
 ## 2. Parked — Phase 2 architecture (not a Phase 1 decision)
 

@@ -4,13 +4,16 @@ Backend for PayLink: customers pay electricity, water, mobile and internet bills
 
 ## Phase 1 scope
 
-This repository currently contains the DevOps foundation only:
+This repository contains the DevOps foundation and the Phase 1 documentation:
 
 - a minimal NestJS app exposing `GET /health`
 - a PostgreSQL service via Docker Compose
 - a CI workflow that installs, lints, builds and tests on every push
+- the requirements pack in [docs/requirements.md](docs/requirements.md)
+- seven design diagrams (six required plus the architecture view) in [docs/design/](docs/design/)
+- the PDF and DOCX exports, `docs/paylink-phase1.pdf` and `docs/paylink-phase1.docx`
 
-The requirements pack, the five design diagrams, the final PDF and the `phase-1` tag are added later in the week.
+The `phase-1` tag is the final step: create it on `main` after CI is green.
 
 See [docs/team-notes.md](docs/team-notes.md) for the decisions and handoff notes from the planning session.
 
