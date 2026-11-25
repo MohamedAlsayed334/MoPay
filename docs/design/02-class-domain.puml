@@ -4,205 +4,179 @@ skinparam shadowing false
 skinparam classAttributeIconSize 0
 skinparam defaultFontSize 11
 hide empty members
-skinparam package {
-  BackgroundColor #F8FAFC
-  BorderColor #1F3A5F
-}
 skinparam class {
   BackgroundColor #FFFFFF
   BorderColor #1F3A5F
 }
-skinparam enum {
-  BackgroundColor #FDF6E3
-  BorderColor #8A6D1D
+
+class User #E3EEFB {
+  id : UUID
+  phone : String
+  email : String
+  passwordHash : String
+  fullName : String
+  role : Role
+  verificationLevel : VerificationLevel
+  createdAt : DateTime
+}
+class Wallet #E3EEFB {
+  id : UUID
+  kind : WalletKind
+  systemCode : String
+  currency : String = "EGP"
+  createdAt : DateTime
+  /availableBalance : Decimal
+  /heldBalance : Decimal
+}
+class LedgerEntry #E3EEFB {
+  id : UUID
+  transactionId : UUID
+  bucket : Bucket
+  amount : Decimal
+  type : LedgerEntryType
+  createdAt : DateTime
+}
+class Refund #E3EEFB {
+  id : UUID
+  status : RefundStatus
+  amount : Decimal
+  feeAmount : Decimal
+  reason : String
+  createdAt : DateTime
+  decidedAt : DateTime
+  approve()
+  reject()
 }
 
-package "Accounts and Wallet" {
-  class User {
-    id : UUID
-    phone : String
-    email : String
-    passwordHash : String
-    fullName : String
-    role : Role
-    verificationLevel : VerificationLevel
-    createdAt : DateTime
-  }
-  class Wallet {
-    id : UUID
-    kind : WalletKind
-    systemCode : String
-    currency : String = "EGP"
-    createdAt : DateTime
-    /availableBalance : Decimal
-    /heldBalance : Decimal
-  }
-  class LedgerEntry {
-    id : UUID
-    transactionId : UUID
-    bucket : Bucket
-    amount : Decimal
-    type : LedgerEntryType
-    createdAt : DateTime
-  }
-  class Refund {
-    id : UUID
-    status : RefundStatus
-    amount : Decimal
-    feeAmount : Decimal
-    reason : String
-    createdAt : DateTime
-    decidedAt : DateTime
-    approve()
-    reject()
-  }
+class Payment #E4F4E6 {
+  id : UUID
+  reference : String
+  accountRef : String
+  amount : Decimal
+  fee : Decimal
+  total : Decimal
+  state : PaymentState
+  reason : String
+  idempotencyKey : String
+  requestHash : String
+  createdAt : DateTime
+  updatedAt : DateTime
+  transitionTo(newState, reason)
+  isFinal() : Boolean
+}
+class PaymentEvent #E4F4E6 {
+  id : UUID
+  fromState : PaymentState
+  toState : PaymentState
+  reason : String
+  createdAt : DateTime
+}
+class Inquiry #E4F4E6 {
+  id : UUID
+  accountRef : String
+  amount : Decimal
+  fee : Decimal
+  total : Decimal
+  billerReference : String
+  expiresAt : DateTime
+  createdAt : DateTime
 }
 
-package "Payment Processing" {
-  class Payment {
-    id : UUID
-    reference : String
-    accountRef : String
-    amount : Decimal
-    fee : Decimal
-    total : Decimal
-    state : PaymentState
-    reason : String
-    idempotencyKey : String
-    requestHash : String
-    createdAt : DateTime
-    updatedAt : DateTime
-    transitionTo(newState, reason)
-    isFinal() : Boolean
-  }
-  class PaymentEvent {
-    id : UUID
-    fromState : PaymentState
-    toState : PaymentState
-    reason : String
-    createdAt : DateTime
-  }
-  class Inquiry {
-    id : UUID
-    accountRef : String
-    amount : Decimal
-    fee : Decimal
-    total : Decimal
-    billerReference : String
-    expiresAt : DateTime
-    createdAt : DateTime
-  }
+class Biller #FFF1DC {
+  id : UUID
+  code : String
+  name : String
+  protocol : Protocol
+  active : Boolean
+}
+class BillerService #FFF1DC {
+  id : UUID
+  code : String
+  name : String
+  category : Category
+  inputFields : List<Field>
+  minAmount : Decimal
+  maxAmount : Decimal
+  active : Boolean
 }
 
-package "Biller Catalog" {
-  class Biller {
-    id : UUID
-    code : String
-    name : String
-    protocol : Protocol
-    active : Boolean
-  }
-  class BillerService {
-    id : UUID
-    code : String
-    name : String
-    category : Category
-    inputFields : List<Field>
-    minAmount : Decimal
-    maxAmount : Decimal
-    active : Boolean
-  }
+class PaymentAttempt #F1E6F7 {
+  id : UUID
+  type : AttemptType
+  requestPayload : Json
+  responsePayload : Json
+  billerErrorCode : String
+  outcome : AttemptOutcome
+  durationMs : Integer
+  createdAt : DateTime
 }
 
-package "Biller Integration" {
-  class PaymentAttempt {
-    id : UUID
-    type : AttemptType
-    requestPayload : Json
-    responsePayload : Json
-    billerErrorCode : String
-    outcome : AttemptOutcome
-    durationMs : Integer
-    createdAt : DateTime
-  }
+class FeeRule #FFF9D6 {
+  id : UUID
+  feeType : FeeType
+  fixedAmount : Decimal
+  percentage : Decimal
+  minFee : Decimal
+  tierThreshold : Decimal
+  lowFee : Decimal
+  highFee : Decimal
+  startsAt : DateTime
+  endsAt : DateTime
+  priority : Integer
+  active : Boolean
+  calculate(amount) : Decimal
 }
 
-package "Fees and Commissions" {
-  class FeeRule {
-    id : UUID
-    feeType : FeeType
-    fixedAmount : Decimal
-    percentage : Decimal
-    minFee : Decimal
-    tierThreshold : Decimal
-    lowFee : Decimal
-    highFee : Decimal
-    startsAt : DateTime
-    endsAt : DateTime
-    priority : Integer
-    active : Boolean
-    calculate(amount) : Decimal
-  }
+class AccountBlock #FBE5E3 {
+  id : UUID
+  blockType : BlockType
+  reason : String
+  startsAt : DateTime
+  expiresAt : DateTime
+  liftedAt : DateTime
 }
 
-package "Fraud Checks" {
-  class AccountBlock {
-    id : UUID
-    blockType : BlockType
-    reason : String
-    startsAt : DateTime
-    expiresAt : DateTime
-    liftedAt : DateTime
-  }
+class Notification #DDF3F7 {
+  id : UUID
+  channel : Channel
+  template : String
+  message : String
+  status : NotificationStatus
+  attempts : Integer
+  lastError : String
+  createdAt : DateTime
+  sentAt : DateTime
 }
 
-package "Notifications" {
-  class Notification {
-    id : UUID
-    channel : Channel
-    template : String
-    message : String
-    status : NotificationStatus
-    attempts : Integer
-    lastError : String
-    createdAt : DateTime
-    sentAt : DateTime
-  }
+class SettlementFile #ECE6E2 {
+  id : UUID
+  businessDate : Date
+  fileName : String
+  rowCount : Integer
+  uploadedAt : DateTime
+}
+class ReconciliationItem #ECE6E2 {
+  id : UUID
+  billerReference : String
+  billerAmount : Decimal
+  paylinkState : PaymentState
+  result : ReconciliationResult
+  createdAt : DateTime
 }
 
-package "Reconciliation" {
-  class SettlementFile {
-    id : UUID
-    businessDate : Date
-    fileName : String
-    rowCount : Integer
-    uploadedAt : DateTime
-  }
-  class ReconciliationItem {
-    id : UUID
-    billerReference : String
-    billerAmount : Decimal
-    paylinkState : PaymentState
-    result : ReconciliationResult
-    createdAt : DateTime
-  }
+class AuditLog #E9ECEF {
+  id : UUID
+  action : String
+  entityType : String
+  entityId : UUID
+  reason : String
+  details : Json
+  createdAt : DateTime
 }
-
-package "Shared kernel" {
-  class AuditLog {
-    id : UUID
-    action : String
-    entityType : String
-    entityId : UUID
-    reason : String
-    details : Json
-    createdAt : DateTime
-  }
-  class ConfigSetting {
-    key : String
-    value : String
-    updatedAt : DateTime
-  }
+class ConfigSetting #E9ECEF {
+  key : String
+  value : String
+  updatedAt : DateTime
 }
 
 User "0..1" -- "1" Wallet : owns >
@@ -230,106 +204,20 @@ Payment "0..1" -- "0..*" ReconciliationItem : matched to >
 User "0..1" -- "0..*" AuditLog : acts in >
 User "1" -- "0..*" ConfigSetting : changes >
 
-package "Enumerations" {
-  enum Role {
-    CUSTOMER
-    AGENT
-    SUPPORT
-    ADMIN
-  }
-  enum VerificationLevel {
-    BASIC
-    VERIFIED
-  }
-  enum WalletKind {
-    USER
-    SYSTEM
-  }
-  enum Bucket {
-    AVAILABLE
-    HELD
-  }
-  enum LedgerEntryType {
-    TOPUP
-    HOLD
-    RELEASE
-    SETTLE
-    FEE
-    COMMISSION
-    REFUND
-    REVERSAL
-  }
-  enum PaymentState {
-    Initiated
-    FundsHeld
-    SentToBiller
-    Completed
-    Failed
-    Unknown
-    Rejected
-    Refunded
-  }
-  enum RefundStatus {
-    PENDING
-    APPROVED
-    REJECTED
-  }
-  enum FeeType {
-    FIXED
-    PERCENTAGE
-    TIERED
-    PROMOTION
-  }
-  enum BlockType {
-    AUTO
-    MANUAL
-  }
-  enum Channel {
-    SMS
-    PUSH
-    EMAIL
-  }
-  enum NotificationStatus {
-    PENDING
-    SENT
-    UNDELIVERED
-  }
-  enum AttemptType {
-    SEND
-    REQUERY
-    CALLBACK
-  }
-  enum AttemptOutcome {
-    CONFIRMED
-    REFUSED
-    ACCEPTED
-    TIMEOUT
-    ERROR
-  }
-  enum ReconciliationResult {
-    MATCHED
-    MISMATCH
-    MISSING
-  }
-  enum Protocol {
-    REST_JSON
-    SOAP_XML
-    REST_ASYNC
-    BATCH_CSV
-  }
-  enum Category {
-    ELECTRICITY
-    WATER
-    MOBILE_TOPUP
-    INTERNET
-  }
-}
 
-note as N1
-  Decimal = exact decimal (NUMERIC(18,2) in the database, never float).
-  /availableBalance and /heldBalance are derived: the sum of the
-  wallet's LedgerEntry amounts per bucket. There is no balance field.
-  Entries sharing one transactionId sum to zero (double entry).
+
+legend bottom
+  Colours = modules: blue Accounts and Wallet, green Payment Processing, orange Biller Catalog, purple Biller Integration,
+  yellow Fees and Commissions, red Fraud Checks, cyan Notifications, brown Reconciliation, grey Shared kernel.
+  Decimal = exact decimal (NUMERIC(18,2) in the database, never float). /availableBalance and /heldBalance are derived from
+  the wallet's LedgerEntry amounts per bucket; there is no balance field. Entries sharing one transactionId sum to zero.
   Customer and Agent are values of User.role (D-18).
-end note
+  Enumerations: Role = CUSTOMER, AGENT, SUPPORT, ADMIN | VerificationLevel = BASIC, VERIFIED | WalletKind = USER, SYSTEM |
+  Bucket = AVAILABLE, HELD | LedgerEntryType = TOPUP, HOLD, RELEASE, SETTLE, FEE, COMMISSION, REFUND, REVERSAL |
+  PaymentState = Initiated, FundsHeld, SentToBiller, Completed, Failed, Unknown, Rejected, Refunded |
+  RefundStatus = PENDING, APPROVED, REJECTED | FeeType = FIXED, PERCENTAGE, TIERED, PROMOTION | BlockType = AUTO, MANUAL |
+  Channel = SMS, PUSH, EMAIL | NotificationStatus = PENDING, SENT, UNDELIVERED | AttemptType = SEND, REQUERY, CALLBACK |
+  AttemptOutcome = CONFIRMED, REFUSED, ACCEPTED, TIMEOUT, ERROR | ReconciliationResult = MATCHED, MISMATCH, MISSING |
+  Protocol = REST_JSON, SOAP_XML, REST_ASYNC, BATCH_CSV | Category = ELECTRICITY, WATER, MOBILE_TOPUP, INTERNET
+endlegend
 @enduml
