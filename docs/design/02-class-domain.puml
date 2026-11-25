@@ -1,0 +1,223 @@
+@startuml 02-class-domain
+title PayLink - Domain class diagram
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontSize 11
+hide empty members
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #1F3A5F
+}
+
+class User #E3EEFB {
+  id : UUID
+  phone : String
+  email : String
+  passwordHash : String
+  fullName : String
+  role : Role
+  verificationLevel : VerificationLevel
+  createdAt : DateTime
+}
+class Wallet #E3EEFB {
+  id : UUID
+  kind : WalletKind
+  systemCode : String
+  currency : String = "EGP"
+  createdAt : DateTime
+  /availableBalance : Decimal
+  /heldBalance : Decimal
+}
+class LedgerEntry #E3EEFB {
+  id : UUID
+  transactionId : UUID
+  bucket : Bucket
+  amount : Decimal
+  type : LedgerEntryType
+  createdAt : DateTime
+}
+class Refund #E3EEFB {
+  id : UUID
+  status : RefundStatus
+  amount : Decimal
+  feeAmount : Decimal
+  reason : String
+  createdAt : DateTime
+  decidedAt : DateTime
+  approve()
+  reject()
+}
+
+class Payment #E4F4E6 {
+  id : UUID
+  reference : String
+  accountRef : String
+  amount : Decimal
+  fee : Decimal
+  total : Decimal
+  state : PaymentState
+  reason : String
+  idempotencyKey : String
+  requestHash : String
+  createdAt : DateTime
+  updatedAt : DateTime
+  transitionTo(newState, reason)
+  isFinal() : Boolean
+}
+class PaymentEvent #E4F4E6 {
+  id : UUID
+  fromState : PaymentState
+  toState : PaymentState
+  reason : String
+  createdAt : DateTime
+}
+class Inquiry #E4F4E6 {
+  id : UUID
+  accountRef : String
+  amount : Decimal
+  fee : Decimal
+  total : Decimal
+  billerReference : String
+  expiresAt : DateTime
+  createdAt : DateTime
+}
+
+class Biller #FFF1DC {
+  id : UUID
+  code : String
+  name : String
+  protocol : Protocol
+  active : Boolean
+}
+class BillerService #FFF1DC {
+  id : UUID
+  code : String
+  name : String
+  category : Category
+  inputFields : List<Field>
+  minAmount : Decimal
+  maxAmount : Decimal
+  active : Boolean
+}
+
+class PaymentAttempt #F1E6F7 {
+  id : UUID
+  type : AttemptType
+  requestPayload : Json
+  responsePayload : Json
+  billerErrorCode : String
+  outcome : AttemptOutcome
+  durationMs : Integer
+  createdAt : DateTime
+}
+
+class FeeRule #FFF9D6 {
+  id : UUID
+  feeType : FeeType
+  fixedAmount : Decimal
+  percentage : Decimal
+  minFee : Decimal
+  tierThreshold : Decimal
+  lowFee : Decimal
+  highFee : Decimal
+  startsAt : DateTime
+  endsAt : DateTime
+  priority : Integer
+  active : Boolean
+  calculate(amount) : Decimal
+}
+
+class AccountBlock #FBE5E3 {
+  id : UUID
+  blockType : BlockType
+  reason : String
+  startsAt : DateTime
+  expiresAt : DateTime
+  liftedAt : DateTime
+}
+
+class Notification #DDF3F7 {
+  id : UUID
+  channel : Channel
+  template : String
+  message : String
+  status : NotificationStatus
+  attempts : Integer
+  lastError : String
+  createdAt : DateTime
+  sentAt : DateTime
+}
+
+class SettlementFile #ECE6E2 {
+  id : UUID
+  businessDate : Date
+  fileName : String
+  rowCount : Integer
+  uploadedAt : DateTime
+}
+class ReconciliationItem #ECE6E2 {
+  id : UUID
+  billerReference : String
+  billerAmount : Decimal
+  paylinkState : PaymentState
+  result : ReconciliationResult
+  createdAt : DateTime
+}
+
+class AuditLog #E9ECEF {
+  id : UUID
+  action : String
+  entityType : String
+  entityId : UUID
+  reason : String
+  details : Json
+  createdAt : DateTime
+}
+class ConfigSetting #E9ECEF {
+  key : String
+  value : String
+  updatedAt : DateTime
+}
+
+User "0..1" -- "1" Wallet : owns >
+Wallet "1" -- "0..*" LedgerEntry : records >
+User "1" -- "0..*" Payment : initiates >
+Wallet "1" -- "0..*" Payment : pays from >
+BillerService "1" -- "0..*" Payment : for >
+Inquiry "1" -- "0..1" Payment : snapshot of >
+User "1" -- "0..*" Inquiry : requests >
+BillerService "1" -- "0..*" Inquiry : about >
+Payment "1" -- "0..*" PaymentEvent : history >
+Payment "1" -- "0..*" PaymentAttempt : biller calls >
+Payment "0..1" -- "0..*" LedgerEntry : moves money >
+Payment "1" -- "0..*" Refund : refunded by >
+Refund "0..1" -- "0..*" LedgerEntry : moves money >
+User "1" -- "0..*" Refund : requests >
+Biller "1" -- "1..*" BillerService : offers >
+BillerService "1" -- "0..*" FeeRule : priced by >
+User "1" -- "0..*" AccountBlock : blocked by >
+Payment "0..1" -- "0..*" Notification : triggers >
+User "1" -- "0..*" Notification : receives >
+Biller "1" -- "0..*" SettlementFile : settles via >
+SettlementFile "1" -- "0..*" ReconciliationItem : lists >
+Payment "0..1" -- "0..*" ReconciliationItem : matched to >
+User "0..1" -- "0..*" AuditLog : acts in >
+User "1" -- "0..*" ConfigSetting : changes >
+
+
+
+legend bottom
+  Colours = modules: blue Accounts and Wallet, green Payment Processing, orange Biller Catalog, purple Biller Integration,
+  yellow Fees and Commissions, red Fraud Checks, cyan Notifications, brown Reconciliation, grey Shared kernel.
+  Decimal = exact decimal (NUMERIC(18,2) in the database, never float). /availableBalance and /heldBalance are derived from
+  the wallet's LedgerEntry amounts per bucket; there is no balance field. Entries sharing one transactionId sum to zero.
+  Customer and Agent are values of User.role (D-18).
+  Enumerations: Role = CUSTOMER, AGENT, SUPPORT, ADMIN | VerificationLevel = BASIC, VERIFIED | WalletKind = USER, SYSTEM |
+  Bucket = AVAILABLE, HELD | LedgerEntryType = TOPUP, HOLD, RELEASE, SETTLE, FEE, COMMISSION, REFUND, REVERSAL |
+  PaymentState = Initiated, FundsHeld, SentToBiller, Completed, Failed, Unknown, Rejected, Refunded |
+  RefundStatus = PENDING, APPROVED, REJECTED | FeeType = FIXED, PERCENTAGE, TIERED, PROMOTION | BlockType = AUTO, MANUAL |
+  Channel = SMS, PUSH, EMAIL | NotificationStatus = PENDING, SENT, UNDELIVERED | AttemptType = SEND, REQUERY, CALLBACK |
+  AttemptOutcome = CONFIRMED, REFUSED, ACCEPTED, TIMEOUT, ERROR | ReconciliationResult = MATCHED, MISMATCH, MISSING |
+  Protocol = REST_JSON, SOAP_XML, REST_ASYNC, BATCH_CSV | Category = ELECTRICITY, WATER, MOBILE_TOPUP, INTERNET
+endlegend
+@enduml

@@ -1,0 +1,87 @@
+@startuml 07-architecture
+title PayLink - hexagonal modular monolith (Phase 1 design)
+skinparam shadowing false
+skinparam componentStyle rectangle
+skinparam defaultFontSize 12
+skinparam package {
+  BackgroundColor #F8FAFC
+  BorderColor #1F3A5F
+}
+skinparam component {
+  BackgroundColor #FFFFFF
+  BorderColor #1F3A5F
+}
+
+actor "Customer / Agent\n(app or CLI)" as Client
+actor "Admin / Support" as Staff
+cloud "Billers\nElectroCo, AquaCo,\nTopUpNet, NetCo" as Billers
+cloud "SMS / push\nproviders" as Providers
+
+package "PayLink backend - NestJS, one deployable, one DB transaction boundary" {
+
+  package "Inbound adapters" as IN {
+    component "REST controllers\n+ OpenAPI" as Rest
+    component "Schedulers (re-query Unknown,\nnightly reconciliation)" as Sched
+  }
+
+  package "Core modules (use-case services + domain)" as CORE {
+    component "Payment Processing\nstate machine, idempotency,\norchestration" as PP
+    component "Accounts and Wallet\nusers, wallets, ledger,\nholds, refunds" as AW
+    component "Biller Catalog" as BC
+    component "Fees and Commissions\n(Strategy)" as FC
+    component "Fraud Checks\n(Chain of Responsibility)" as FR
+    component "Notifications\n(Observer)" as NO
+    component "Reconciliation" as RE
+  }
+
+  interface "BillerGateway (port,\nowned by Payment Processing)" as BG
+  interface "ApplyBillerResult\n(use case of Payment Processing)" as ABR
+
+  package "Biller Integration (Adapter + Factory)" as BI {
+    component "ElectroCo, AquaCo,\nTopUpNet, NetCo adapters" as Adapters
+    component "TopUpNet callback\nendpoint" as Callback
+  }
+
+  component "Event publisher (in-app events\nnow, broker in Phase 2)" as Bus
+  component "Repositories (ports + TypeORM)" as Repo
+  component "SMS and push adapters" as Senders
+  component "Shared kernel: AuditLog,\nConfigSetting, Money (decimal)" as Kernel
+}
+
+database "PostgreSQL 17\n(17 tables)" as DB
+
+Client --> Rest
+Staff --> Rest
+IN --> CORE : call use cases
+
+PP --> FR : check
+PP --> FC : fee
+PP --> AW : hold, settle, release
+PP --> BC : validate service
+PP --> BG : inquiry, pay, query
+PP ..> Bus : payment events
+
+Adapters ..|> BG : implements
+Adapters --> Billers : REST / SOAP / CSV
+Billers --> Callback : async callback
+Callback --> ABR
+RE --> ABR : resolve Unknown
+ABR .. PP
+
+Bus ..> NO : subscribe
+NO --> AW : contact details
+NO --> Senders
+Senders --> Providers
+
+CORE --> Repo : persist
+Repo --> DB
+
+note right of Kernel
+  Dependency rule: arrows point inward.
+  Modules talk only through public
+  interfaces, never through another
+  module's repository. Payment Processing
+  never depends on Biller Integration;
+  Biller Integration implements its port.
+end note
+@enduml

@@ -1,0 +1,118 @@
+@startuml 01-use-case
+title PayLink - Use-case diagram
+skinparam shadowing false
+skinparam defaultFontSize 11
+skinparam nodesep 14
+skinparam ranksep 70
+skinparam usecase {
+  BackgroundColor #FFFFFF
+  BorderColor #1F3A5F
+}
+skinparam rectangle {
+  BackgroundColor #F8FAFC
+  BorderColor #1F3A5F
+}
+left to right direction
+
+actor Customer
+actor Agent
+actor "Biller systems\n(ElectroCo, AquaCo,\nTopUpNet, NetCo)" as Biller
+actor "Scheduler\n(timers)" as Timer
+actor Admin
+actor Support
+
+rectangle "PayLink backend" {
+  usecase "Register" as UC_Reg
+  usecase "Log in" as UC_Login
+  usecase "View wallet\nand history" as UC_Wallet
+  usecase "Top up wallet\n(simulated card)" as UC_TopupCard
+  usecase "Browse billers\nand input fields" as UC_Browse
+  usecase "Inquire bill" as UC_Inquiry
+  usecase "Pay a bill" as UC_Pay
+  usecase "Check payment status" as UC_Status
+  usecase "Request refund of\ncompleted payment" as UC_ReqRefund
+  usecase "Cash top-up\nfor a customer" as UC_TopupCash
+  usecase "Pay a bill for\na customer" as UC_AgentPay
+
+  usecase "Receive TopUpNet\ncallback" as UC_Callback
+  usecase "Re-query Unknown\npayments" as UC_Requery
+  usecase "Run nightly\nreconciliation" as UC_Recon
+  usecase "Release hold and\nrefund failed payment" as UC_AutoRefund
+
+  usecase "Calculate fee" as UC_Fee
+  usecase "Run fraud checks\n(limits, velocity, block)" as UC_Fraud
+  usecase "Call biller\n(adapter, timeout, retry)" as UC_Call
+  usecase "Send SMS and push\n(retry 3 times)" as UC_Notify
+  usecase "Apply biller result" as UC_Apply
+  usecase "Agent commission" as UC_Comm
+
+  usecase "Manage billers\nand services" as UC_Manage
+  usecase "Upgrade customer\nto verified" as UC_Verify
+  usecase "Edit fees and limits" as UC_Config
+  usecase "View daily totals" as UC_Totals
+  usecase "Search payment\nand history" as UC_Search
+  usecase "Block / unblock\naccount" as UC_Block
+  usecase "Approve refund" as UC_AppRefund
+  usecase "Review reconciliation\nreport" as UC_Report
+}
+
+' left actors and their use cases
+Customer --> UC_Reg
+Customer --> UC_Login
+Customer --> UC_Wallet
+Customer --> UC_TopupCard
+Customer --> UC_Browse
+Customer --> UC_Inquiry
+Customer --> UC_Pay
+Customer --> UC_Status
+Customer --> UC_ReqRefund
+Agent --|> Customer
+Agent --> UC_TopupCash
+Agent --> UC_AgentPay
+Biller --> UC_Callback
+Timer --> UC_Requery
+Timer --> UC_Recon
+
+' include / extend
+UC_Inquiry ..> UC_Fee : <<include>>
+UC_Pay ..> UC_Inquiry : <<include>>
+UC_Pay ..> UC_Fraud : <<include>>
+UC_Pay ..> UC_Call : <<include>>
+UC_Pay ..> UC_Notify : <<include>>
+UC_AgentPay ..> UC_Pay : <<include>>
+UC_AgentPay ..> UC_Comm : <<include>>
+UC_Callback ..> UC_Apply : <<include>>
+UC_Requery ..> UC_Apply : <<include>>
+UC_Recon ..> UC_Apply : <<include>>
+UC_Recon ..> UC_Report : <<include>>
+UC_AutoRefund ..> UC_Apply : <<extend>>
+UC_Apply ..> UC_Notify : <<include>>
+
+' right actors and their use cases
+UC_Manage -- Admin
+UC_Verify -- Admin
+UC_Config -- Admin
+UC_Totals -- Admin
+UC_Search -- Support
+UC_Block -- Support
+UC_AppRefund -- Support
+UC_Report -- Support
+
+' layout only: push back-office use cases to the right column
+UC_Notify -[hidden]-> UC_Manage
+UC_Notify -[hidden]-> UC_Verify
+UC_Notify -[hidden]-> UC_Config
+UC_Notify -[hidden]-> UC_Totals
+UC_Notify -[hidden]-> UC_Search
+UC_Notify -[hidden]-> UC_Block
+UC_Notify -[hidden]-> UC_AppRefund
+
+legend bottom
+  Notes
+  - Pay a bill is the shared payment core. The payer wallet is the requester's own wallet: the agent's wallet for an agent (D-8).
+  - Every payment is idempotent and every money movement writes an audit row.
+  - Release hold and refund failed payment has no human actor: it is triggered when a payment becomes Failed
+    (biller refused, or re-query / reconciliation found no payment) and extends Apply biller result.
+  - Send SMS and push is included by Pay a bill (Completed, Rejected, Unknown) and by Apply biller result (late Completed, Failed, Refunded).
+endlegend
+@enduml
