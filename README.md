@@ -11,7 +11,8 @@ This repository contains the DevOps foundation and the Phase 1 documentation:
 - a CI workflow that installs, lints, builds and tests on every push
 - the requirements pack in [docs/requirements.md](docs/requirements.md)
 - seven design diagrams (six required plus the architecture view) in [docs/design/](docs/design/)
-- the PDF and DOCX exports, `docs/paylink-phase1.pdf` and `docs/paylink-phase1.docx`
+- the full Phase 1 report in [docs/PayLink_Phase1_Report.pdf](docs/PayLink_Phase1_Report.pdf)
+- the superseded requirements-only exports, `docs/paylink-phase1-old.pdf` and `docs/paylink-phase1-old.docx`
 
 The `phase-1` tag is the final step: create it on `main` after CI is green.
 
