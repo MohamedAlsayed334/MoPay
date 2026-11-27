@@ -21,7 +21,7 @@ Process and architecture decisions. Product decisions are in `docs/requirements.
 | Q13 | **Design now, build in Phase 2:** 8 modules (the six kept in the monolith listed in §2, plus `Notifications` and `Reconciliation`) and 6 patterns (Adapter, Factory, Strategy, State, Chain of Responsibility, Observer). The architecture diagram is drawn in Phase 1; the code is not. |
 | Q14 | **Plan only:** `OutboxEvent` table and `EventPublisher` interface for the Phase 2 broker evolution. No broker in Phase 1 compose. `OutboxEvent` is not one of the 17 tables in §4 and must not appear in the Phase 1 ER. |
 | Q15 | Dockerfile: multi-stage `node:24-alpine`, non-root runtime, `npm ci` + `npm run build`, `CMD ["node","dist/main.js"]`. CI job named `build`, triggers push (all branches) + PR to `main`; steps `npm ci`, `npm run lint`, `npm run build`, `npm test -- --watch=false --runInBand`, `docker compose config -q`. No Docker build in CI. |
-| Q16 | Exports are committed as `docs/paylink-phase1.pdf` and `docs/paylink-phase1.docx`. Markdown is the source of truth; re-export both after any docs change. The PlantUML sources and PNG previews for diagrams 01–07 are in `docs/design/`. |
+| Q16 | The full report export is `docs/PayLink_Phase1_Report.pdf` (requirements, diagrams, DevOps and prompt log). The earlier requirements-only exports are kept as `docs/paylink-phase1-old.pdf` and `docs/paylink-phase1-old.docx`. Markdown is the source of truth; re-export after any docs change. The PlantUML sources and PNG previews for diagrams 01–07 are in `docs/design/`. |
 
 ## 2. Parked — Phase 2 architecture (not a Phase 1 decision)
 
