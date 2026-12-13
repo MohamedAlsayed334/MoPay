@@ -54,3 +54,13 @@ docker-compose.yml
 - Reference issues in the footer/trailer when applicable: `Closes #42`, `Refs #17`.
 - Never commit secrets, generated files, or unrelated changes in the same commit.
 - One logical change per commit — don't mix unrelated refactors into a feature commit.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in this repo's GitHub Issues. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context: one `CONTEXT.md` at the repo root plus `docs/adr/`. See `docs/agents/domain.md`.
