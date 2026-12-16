@@ -11,7 +11,7 @@ export const REDIS_CLIENT = Symbol('REDIS_CLIENT');
     {
       provide: REDIS_CLIENT,
       inject: [ConfigService],
-      useFactory: async (config: ConfigService): Promise<RedisClientType> => {
+      useFactory: (config: ConfigService): RedisClientType => {
         const url = config.get<string>('REDIS_URL', 'redis://redis:6379');
         const client = createClient({ url });
         const logger = new Logger('RedisModule');
@@ -19,7 +19,9 @@ export const REDIS_CLIENT = Symbol('REDIS_CLIENT');
           // Redis outages must not crash the app; publisher/consumers handle retries.
           logger.error(`Redis client error: ${err.message}`);
         });
-        await client.connect();
+        void client.connect().catch((err: Error) => {
+          logger.error(`Redis initial connect failed: ${err.message}`);
+        });
         return client as RedisClientType;
       },
     },
