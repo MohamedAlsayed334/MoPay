@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { AuthPayload } from './auth.types';
+import { UserRole } from './user-role.enum';
 
 export interface AuthenticatedRequest {
   headers: Record<string, string | string[] | undefined>;
@@ -25,9 +26,13 @@ export class JwtAuthGuard implements CanActivate {
 
     try {
       const payload = await this.jwt.verifyAsync<AuthPayload>(token);
+      if (!payload?.sub || !Object.values(UserRole).includes(payload.role)) {
+        throw new UnauthorizedException('Invalid token payload');
+      }
       request.user = payload;
       return true;
-    } catch {
+    } catch (err) {
+      if (err instanceof UnauthorizedException) throw err;
       throw new UnauthorizedException('Invalid or expired token');
     }
   }

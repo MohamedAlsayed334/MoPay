@@ -1,14 +1,20 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { AuthPayload } from './auth.types';
 import { LoginDto } from './dto/login.dto';
 import { verifyPassword } from './password';
 import { User } from './user.entity';
+import { UserRole } from './user-role.enum';
 
 export interface LoginResult {
   accessToken: string;
-  role: string;
+  role: UserRole;
 }
 
 @Injectable()
@@ -21,7 +27,7 @@ export class AuthService {
 
   async login(dto: LoginDto): Promise<LoginResult> {
     if (!dto?.phone || !dto?.password) {
-      throw new UnauthorizedException('Invalid credentials');
+      throw new BadRequestException('phone and password are required');
     }
 
     const user = await this.users.findOne({ where: { phone: dto.phone } });
@@ -29,11 +35,12 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    const accessToken = await this.jwt.signAsync({
+    const payload: AuthPayload = {
       sub: user.id,
       phone: user.phone,
       role: user.role,
-    });
+    };
+    const accessToken = await this.jwt.signAsync(payload);
 
     return { accessToken, role: user.role };
   }

@@ -15,7 +15,7 @@ import { User } from './user.entity';
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
-        secret: config.get<string>('JWT_SECRET', 'dev_only_jwt_secret_change_me'),
+        secret: config.get<string>('JWT_SECRET', 'change_me_dev_only_jwt_secret'),
         signOptions: { expiresIn: '1h' },
       }),
     }),
