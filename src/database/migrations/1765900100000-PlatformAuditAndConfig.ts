@@ -28,9 +28,25 @@ export class PlatformAuditAndConfig1765900100000 implements MigrationInterface {
         CONSTRAINT "PK_config_settings_key" PRIMARY KEY ("key")
       )
     `);
+    // Append-only enforcement at the DB level (US-25): rows can be
+    // inserted but never edited or deleted through normal SQL.
+    await queryRunner.query(`
+      CREATE FUNCTION "prevent_audit_log_mutation"() RETURNS trigger AS $$
+      BEGIN
+        RAISE EXCEPTION 'audit_logs is append-only';
+      END;
+      $$ LANGUAGE plpgsql
+    `);
+    await queryRunner.query(`
+      CREATE TRIGGER "audit_logs_append_only"
+      BEFORE UPDATE OR DELETE ON "audit_logs"
+      FOR EACH ROW EXECUTE FUNCTION "prevent_audit_log_mutation"()
+    `);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`DROP TRIGGER "audit_logs_append_only" ON "audit_logs"`);
+    await queryRunner.query(`DROP FUNCTION "prevent_audit_log_mutation"`);
     await queryRunner.query(`DROP TABLE "config_settings"`);
     await queryRunner.query(`DROP TABLE "audit_logs"`);
   }
