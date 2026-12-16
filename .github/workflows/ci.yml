@@ -12,6 +12,9 @@ jobs:
       DATABASE_URL: postgres://mopay:change_me_dev_only@localhost:5432/mopay
       REDIS_URL: redis://localhost:6379
       NODE_ENV: test
+      # CI-only ECR mirrors for postgres/redis/node (see docker-compose.ci.yml);
+      # applies to every `docker compose` invocation in this job.
+      COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,6 +24,22 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+      # Pull the db/redis images first (the app image is built, not pulled),
+      # retrying with backoff: registry pulls can still transiently fail.
+      - name: Pull service images with retry
+        run: |
+          for attempt in 1 2 3; do
+            if docker compose pull --ignore-buildable; then
+              break
+            fi
+            if [ "$attempt" = "3" ]; then
+              echo "docker compose pull failed after 3 attempts"
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "Pull failed (attempt ${attempt}/3); retrying in ${delay}s..."
+            sleep "$delay"
+          done
       - run: docker compose up -d --build --wait
       - name: Wait for health endpoint
         run: |

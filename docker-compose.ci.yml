@@ -1,0 +1,15 @@
+# CI-only overrides: pull the same official images from the AWS Public
+# ECR mirror instead of Docker Hub. GitHub-hosted runners share egress
+# IPs, so anonymous Docker Hub pulls intermittently fail with
+# "429 Too Many Requests" fetching an auth token. The ECR mirror of the
+# Docker official images has no such anonymous rate limit.
+# Local development keeps using docker-compose.yml (docker.io) untouched.
+services:
+  app:
+    build:
+      args:
+        NODE_IMAGE: public.ecr.aws/docker/library/node:24-alpine
+  db:
+    image: public.ecr.aws/docker/library/postgres:17-alpine
+  redis:
+    image: public.ecr.aws/docker/library/redis:7-alpine

@@ -1,4 +1,5 @@
-FROM node:24-alpine AS builder
+ARG NODE_IMAGE=node:24-alpine
+FROM ${NODE_IMAGE} AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
@@ -6,7 +7,7 @@ COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build && cp -r src/database/migrations dist/database/migrations
 
-FROM node:24-alpine AS runtime
+FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package*.json ./
