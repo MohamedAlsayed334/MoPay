@@ -8,6 +8,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgres://mopay:change_me_dev_only@localhost:5432/mopay
+      REDIS_URL: redis://localhost:6379
+      NODE_ENV: test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -17,5 +21,26 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
-      - run: npm test -- --watch=false --runInBand
+      - run: docker compose up -d --build --wait
+      - name: Wait for health endpoint
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3000/health | grep -q '"status":"ok"'; then
+              echo "Health check passed"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose logs
+          exit 1
+      - name: Check OpenAPI endpoint
+        run: |
+          curl -sf http://localhost:3000/api-json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(!d.openapi || !d.paths || !d.paths['/health']) { console.error('OpenAPI missing /health'); process.exit(1); } console.log('OpenAPI OK', d.openapi);"
       - run: docker compose config -q
+      - run: npm test -- --watch=false --runInBand
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Tear down compose
+        if: always()
+        run: docker compose down -v
