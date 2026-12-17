@@ -14,7 +14,7 @@ import { Payment } from './payment.entity';
 import { PaymentEvent } from './payment-event.entity';
 import { PaymentFraudHistoryAdapter } from './payment-fraud-history.adapter';
 import { PaymentProcessingController } from './payment-processing.controller';
-import { PaymentProcessingService } from './payment-processing.service';
+import { PaymentProcessingService, PAYMENT_CLOCK, PAYMENT_REQUERY_CONFIG } from './payment-processing.service';
 
 @Module({
   imports: [
@@ -36,7 +36,13 @@ import { PaymentProcessingService } from './payment-processing.service';
     TypeOrmModule.forFeature([Payment, PaymentEvent, Inquiry]),
   ],
   controllers: [PaymentProcessingController, InquiriesController],
-  providers: [PaymentProcessingService, InquiryService, PaymentFraudHistoryAdapter],
+  providers: [
+    PaymentProcessingService,
+    InquiryService,
+    PaymentFraudHistoryAdapter,
+    { provide: PAYMENT_CLOCK, useValue: { now: () => new Date() } },
+    { provide: PAYMENT_REQUERY_CONFIG, useValue: { delaysMinutes: [1, 5, 15], maxAttempts: 3 } },
+  ],
   exports: [PaymentProcessingService],
 })
 export class PaymentProcessingModule {}
