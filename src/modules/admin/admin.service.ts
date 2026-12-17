@@ -38,6 +38,9 @@ export class AdminService {
       throw new BadRequestException('value must be a non-empty string');
     }
     const value = rawValue.trim();
+    if (value.length > 200) {
+      throw new BadRequestException('value must be at most 200 characters');
+    }
 
     return this.dataSource.transaction(async (manager) => {
       const outcome = await this.configWrite.update(manager, {

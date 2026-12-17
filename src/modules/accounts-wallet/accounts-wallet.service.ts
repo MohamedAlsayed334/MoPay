@@ -185,6 +185,9 @@ export class AccountsWalletService {
     userId: string,
     actorUserId: string | null,
   ): Promise<{ userId: string; verificationLevel: VerificationLevel }> {
+    if (!UUID_PATTERN.test(userId)) {
+      throw new NotFoundException('User not found');
+    }
     return this.dataSource.transaction(async (manager) => {
       const userRepo = manager.getRepository(User);
       const user = await userRepo.findOne({
@@ -193,6 +196,9 @@ export class AccountsWalletService {
       });
       if (!user) {
         throw new NotFoundException('User not found');
+      }
+      if (user.role !== UserRole.CUSTOMER) {
+        throw new BadRequestException('Only customers can be verified');
       }
 
       const previousVerificationLevel = user.verificationLevel;
@@ -689,6 +695,9 @@ export class AccountsWalletService {
     await repo.insert(entries);
   }
 }
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isUniqueViolation(err: unknown): boolean {
   const code = (err as { code?: string })?.code;
