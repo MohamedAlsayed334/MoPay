@@ -1,9 +1,15 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
 import { LedgerBucket, LedgerEntry, LedgerEntryType } from './ledger-entry.entity';
-import { Wallet } from './wallet.entity';
+import { CARD_CLEARING_SYSTEM_CODE, Wallet, WalletKind } from './wallet.entity';
 
 interface MoneyMovementParams {
   actorUserId?: string | null;
@@ -40,6 +46,34 @@ export interface WalletBalance {
   held: string;
 }
 
+export interface TopUpCardParams extends MoneyMovementParams {
+  ownerUserId: string;
+  amount: string;
+  transactionId?: string;
+}
+
+export interface WalletHistoryEntry {
+  id: string;
+  transactionId: string;
+  /** Same value as transactionId; the docs call it the entry reference (US-3). */
+  reference: string;
+  bucket: string;
+  amount: string;
+  type: string;
+  paymentId: string | null;
+  refundId: string | null;
+  createdAt: Date;
+}
+
+export interface WalletView extends WalletBalance {
+  walletId: string;
+  currency: string;
+  history: WalletHistoryEntry[];
+  page: number;
+  size: number;
+  total: number;
+}
+
 @Injectable()
 export class AccountsWalletService {
   constructor(
@@ -51,6 +85,127 @@ export class AccountsWalletService {
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
   ) {}
+
+  /**
+   * Creates the single USER wallet for a newly registered customer
+   * (US-1) inside the caller's transaction, so the user and wallet
+   * rows commit or roll back together. Balance is derived from the
+   * ledger (no rows yet = 0.00 EGP).
+   */
+  async createWalletForUserInTx(manager: EntityManager, ownerUserId: string): Promise<Wallet> {
+    const repo = manager.getRepository(Wallet);
+    return repo.save(
+      repo.create({
+        ownerUserId,
+        kind: WalletKind.USER,
+        systemCode: null,
+        currency: 'EGP',
+      }),
+    );
+  }
+
+  async getWalletByOwner(ownerUserId: string): Promise<Wallet> {
+    const wallet = await this.wallets.findOne({ where: { ownerUserId } });
+    if (!wallet) {
+      throw new NotFoundException('Wallet not found');
+    }
+    return wallet;
+  }
+
+  /** Wallet view (US-3): derived available/held balances plus paginated history, newest first. */
+  async getWalletView(ownerUserId: string, page = 1, size = 10): Promise<WalletView> {
+    const wallet = await this.getWalletByOwner(ownerUserId);
+    const safePage = Math.max(1, Math.trunc(page) || 1);
+    const safeSize = Math.min(100, Math.max(1, Math.trunc(size) || 10));
+
+    const balance = await this.getBalance(wallet.id);
+    const [entries, total] = await this.ledger.findAndCount({
+      where: { walletId: wallet.id },
+      order: { createdAt: 'DESC', id: 'DESC' },
+      skip: (safePage - 1) * safeSize,
+      take: safeSize,
+    });
+
+    return {
+      walletId: wallet.id,
+      currency: wallet.currency,
+      available: balance.available,
+      held: balance.held,
+      history: entries.map((entry) => ({
+        id: entry.id,
+        transactionId: entry.transactionId,
+        reference: entry.transactionId,
+        bucket: entry.bucket,
+        amount: normalizeMoney(entry.amount),
+        type: entry.type,
+        paymentId: entry.paymentId,
+        refundId: entry.refundId,
+        createdAt: entry.createdAt,
+      })),
+      page: safePage,
+      size: safeSize,
+      total,
+    };
+  }
+
+  /**
+   * Simulated card top-up (US-4): credits the customer's AVAILABLE
+   * bucket with a TOPUP entry and debits the CARD_CLEARING system
+   * wallet in the same transaction (double-entry still sums to 0).
+   * The simulation always succeeds for a valid positive amount.
+   */
+  async topUpCard(params: TopUpCardParams): Promise<{ transactionId: string }> {
+    const amount = assertPositiveMoney(params.amount);
+    const transactionId = params.transactionId ?? randomUUID();
+
+    await this.dataSource.transaction(async (manager) => {
+      const wallet = await manager
+        .getRepository(Wallet)
+        .findOne({ where: { ownerUserId: params.ownerUserId } });
+      if (!wallet) {
+        throw new NotFoundException('Wallet not found');
+      }
+      await this.lockWalletRow(manager, wallet.id);
+
+      const clearing = await manager.getRepository(Wallet).findOne({
+        where: { systemCode: CARD_CLEARING_SYSTEM_CODE },
+      });
+      if (!clearing) {
+        throw new BadRequestException('Card clearing wallet not seeded');
+      }
+
+      await this.insertEntries(manager, [
+        {
+          transactionId,
+          walletId: wallet.id,
+          bucket: LedgerBucket.AVAILABLE,
+          amount,
+          type: LedgerEntryType.TOPUP,
+          paymentId: null,
+          refundId: null,
+        },
+        {
+          transactionId,
+          walletId: clearing.id,
+          bucket: LedgerBucket.AVAILABLE,
+          amount: negateMoney(amount),
+          type: LedgerEntryType.TOPUP,
+          paymentId: null,
+          refundId: null,
+        },
+      ]);
+      await this.audit.record(manager, {
+        actorUserId: params.actorUserId ?? params.ownerUserId,
+        action: 'WALLET_TOPUP',
+        entityType: 'LedgerEntry',
+        entityId: transactionId,
+        reason: params.reason ?? 'simulated card top-up (US-4)',
+        details: { walletId: wallet.id, amount, source: 'SIMULATED_CARD' },
+      });
+    });
+
+    return { transactionId };
+  }
 
   async getBalance(walletId: string): Promise<WalletBalance> {
     const rows = await this.ledger

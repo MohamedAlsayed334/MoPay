@@ -10,6 +10,9 @@ export enum WalletKind {
   SYSTEM = 'SYSTEM',
 }
 
+/** External-funds offset for simulated card top-ups (US-4). */
+export const CARD_CLEARING_SYSTEM_CODE = 'CARD_CLEARING';
+
 @Entity('wallets')
 export class Wallet {
   @PrimaryGeneratedColumn('uuid')

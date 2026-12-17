@@ -14,6 +14,7 @@ export enum LedgerBucket {
 }
 
 export enum LedgerEntryType {
+  TOPUP = 'TOPUP',
   HOLD = 'HOLD',
   RELEASE = 'RELEASE',
   SETTLEMENT = 'SETTLEMENT',
