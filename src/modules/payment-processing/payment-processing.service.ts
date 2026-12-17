@@ -9,7 +9,10 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { AccountsWalletService } from '../accounts-wallet/accounts-wallet.service';
+import {
+  AccountsWalletService,
+  InsufficientFundsError,
+} from '../accounts-wallet/accounts-wallet.service';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
 import {
   assertNonNegativeMoney,
@@ -232,6 +235,48 @@ export class PaymentProcessingService {
       if (!winner) throw err;
       return this.replayOrConflict(winner, requestHash);
     }
+  }
+
+  /**
+   * T12/US-31/HC4: puts the payment total on hold from the payer wallet and
+   * moves the payment to FundsHeld. When the wallet has not enough available
+   * funds, the payment is Rejected with reason INSUFFICIENT_FUNDS. The wallet
+   * row lock, the hold and the state change run in ONE transaction so a
+   * concurrent pay on the same wallet cannot overspend and money cannot be
+   * held without the matching payment state.
+   */
+  async holdForPayment(paymentId: string): Promise<Payment> {
+    return this.dataSource.transaction(async (manager) => {
+      const payment = await this.lockPaymentById(manager, paymentId);
+      if (payment.state !== PaymentState.Initiated) {
+        throw new BadRequestException(
+          `Cannot hold funds: payment is ${payment.state}, only an Initiated payment can be held`,
+        );
+      }
+
+      try {
+        await this.wallets.hold({
+          walletId: payment.payerWalletId,
+          amount: payment.total,
+          paymentId: payment.id,
+          transactionId: randomUUID(),
+          actorUserId: payment.initiatedByUserId,
+          reason: 'hold funds for payment',
+          entityManager: manager,
+        });
+      } catch (err) {
+        if (!(err instanceof InsufficientFundsError)) throw err;
+        return this.applyTransition(manager, payment, PaymentState.Rejected, {
+          reason: 'INSUFFICIENT_FUNDS',
+          actorUserId: payment.initiatedByUserId,
+        });
+      }
+
+      return this.applyTransition(manager, payment, PaymentState.FundsHeld, {
+        reason: 'wallet funds held',
+        actorUserId: payment.initiatedByUserId,
+      });
+    });
   }
 
   private findByIdempotencyKey(
