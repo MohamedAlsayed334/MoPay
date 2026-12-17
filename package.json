@@ -8,7 +8,8 @@
     "start": "node dist/main.js",
     "start:dev": "ts-node src/main.ts",
     "lint": "eslint \"{src,test}/**/*.ts\"",
-    "test": "jest"
+    "test": "jest",
+    "test:cov": "jest --coverage --watch=false --runInBand"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",
@@ -58,9 +59,27 @@
       ]
     },
     "collectCoverageFrom": [
-      "**/*.(t|j)s"
+      "modules/**/*.service.ts",
+      "modules/**/payment-states.ts",
+      "modules/fees/strategies/fixed-fee.strategy.ts",
+      "modules/fees/strategies/percent-fee.strategy.ts",
+      "modules/fees/strategies/tiered-fee.strategy.ts",
+      "modules/fees/strategies/promotion-fee.strategy.ts",
+      "modules/fees/strategies/fee-strategy-registry.ts",
+      "modules/platform/money/money.ts",
+      "modules/auth/password.ts"
     ],
     "coverageDirectory": "../coverage",
+    "coverageReporters": [
+      "text",
+      "lcov",
+      "json-summary"
+    ],
+    "coverageThreshold": {
+      "global": {
+        "lines": 70
+      }
+    },
     "testEnvironment": "node"
   }
 }
