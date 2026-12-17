@@ -6,7 +6,6 @@ export interface BillerGatewayFactoryOptions {
   electrocoBaseUrl: string;
   electrocoTimeoutMs?: number;
   electrocoApiVersion?: string;
-  fetchImpl?: typeof fetch;
 }
 
 /**
@@ -29,7 +28,6 @@ export class BillerGatewayFactory {
         return new ElectroCoV1Adapter({
           baseUrl: this.options.electrocoBaseUrl,
           timeoutMs: this.options.electrocoTimeoutMs,
-          fetchImpl: this.options.fetchImpl,
         });
       }
       throw new BadRequestException(

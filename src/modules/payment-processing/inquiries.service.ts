@@ -67,9 +67,8 @@ export class InquiryService {
       );
     }
 
-    await this.catalog.assertActiveForNewWork(billerServiceId);
     const { service, biller } =
-      await this.catalog.getServiceContext(billerServiceId);
+      await this.catalog.getActiveServiceAndBiller(billerServiceId);
     const gateway = this.gateways.forBiller(biller.code);
     const bill = await gateway.inquire({ accountRef });
     const amount = assertPositiveMoney(bill.amount);

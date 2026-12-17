@@ -14,6 +14,11 @@ import { AuthModule } from '../auth/auth.module';
 import { BillerCatalogModule } from '../biller-catalog/biller-catalog.module';
 import { BillerCatalogService } from '../biller-catalog/biller-catalog.service';
 import { BillerIntegrationModule } from '../biller-integration/biller-integration.module';
+import {
+  AttemptOutcome,
+  AttemptType,
+  PaymentAttempt,
+} from '../biller-integration/payment-attempt.entity';
 import { FeesModule } from '../fees/fees.module';
 import { AuditModule } from '../platform/audit/audit.module';
 import { DatabaseModule } from '../platform/database/database.module';
@@ -42,6 +47,7 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
   let payments: Repository<Payment>;
   let events: Repository<PaymentEvent>;
   let inquiries: Repository<Inquiry>;
+  let attempts: Repository<PaymentAttempt>;
   let ledger: Repository<LedgerEntry>;
   let dataSource: DataSource;
   let walletService: AccountsWalletService;
@@ -75,6 +81,7 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
     payments = app.get(getRepositoryToken(Payment));
     events = app.get(getRepositoryToken(PaymentEvent));
     inquiries = app.get(getRepositoryToken(Inquiry));
+    attempts = app.get(getRepositoryToken(PaymentAttempt));
     ledger = app.get(getRepositoryToken(LedgerEntry));
     dataSource = app.get(DataSource);
     walletService = app.get(AccountsWalletService);
@@ -95,7 +102,7 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
 
   beforeEach(async () => {
     await dataSource.query(
-      'TRUNCATE "payment_events", "payments", "inquiries", "ledger_entries", "audit_logs", "users" CASCADE',
+      'TRUNCATE "payment_attempts", "payment_events", "payments", "inquiries", "ledger_entries", "audit_logs", "users" CASCADE',
     );
     await dataSource.query('DELETE FROM "wallets" WHERE "system_code" IS NULL');
     await dataSource.query(
@@ -243,6 +250,37 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
     expect(byWallet.get(clearingId)).toBe(35000n);
     expect(byWallet.get(feeIncomeId)).toBe(250n);
     expect(byWallet.get(user.walletId)).toBe(-35250n);
+
+    const attemptRows = await attempts.find({ where: { paymentId: payment.id } });
+    expect(attemptRows).toHaveLength(1);
+    expect(attemptRows[0]).toMatchObject({
+      attemptType: AttemptType.SEND,
+      outcome: AttemptOutcome.CONFIRMED,
+    });
+    expect(typeof attemptRows[0].durationMs).toBe('number');
+  });
+
+  it('US-6: paying with an inquiry for a disabled biller is refused with BILLER_DISABLED and creates no payment', async () => {
+    const user = await registerFundedUser('1000.00');
+    const billerServiceId = await createElectroCoService();
+    const inquiry = await request(app.getHttpServer())
+      .post('/inquiries')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({ billerServiceId, accountRef: 'METER-001' })
+      .expect(201);
+
+    const service = await catalogService.getBillerService(billerServiceId);
+    await catalogService.disableBiller(service.billerId, user.userId);
+
+    const response = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${user.token}`)
+      .set('Idempotency-Key', 'inquiry-pay-disabled')
+      .send({ inquiryId: inquiry.body.id });
+
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('BILLER_DISABLED');
+    expect(await payments.count()).toBe(0);
   });
 
   it('D-6: an expired inquiry is refused and creates no payment', async () => {

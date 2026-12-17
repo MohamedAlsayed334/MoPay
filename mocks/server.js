@@ -48,6 +48,32 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function respondToFailureControl(res, control, meter, refuseApplies) {
+  if (control === 'TIMEOUT12') await delay(TIMEOUT12_DELAY_MS);
+  if (control === 'DOWN') {
+    sendJson(res, 503, {
+      code: 'BILLER_UNAVAILABLE',
+      message: 'ElectroCo is down',
+    });
+    return true;
+  }
+  if (control === 'UNKNOWN') {
+    sendJson(res, 404, {
+      code: 'BILL_NOT_FOUND',
+      message: `No bill for meter ${meter}`,
+    });
+    return true;
+  }
+  if (control === 'REFUSE' && refuseApplies) {
+    sendJson(res, 422, {
+      code: 'ACCOUNT_REFUSED',
+      message: 'ElectroCo refused the payment for this account',
+    });
+    return true;
+  }
+  return false;
+}
+
 function createMockServer() {
   const electroco = createElectroCoState();
 
@@ -68,22 +94,8 @@ function createMockServer() {
     if (req.method === 'GET' && billMatch) {
       const meter = decodeURIComponent(billMatch[1]);
       const control = failureControl(meter);
-      if (control === 'TIMEOUT12') await delay(TIMEOUT12_DELAY_MS);
-      if (control === 'DOWN') {
-        return sendJson(res, 503, {
-          code: 'BILLER_UNAVAILABLE',
-          message: 'ElectroCo is down',
-        });
-      }
-      if (control === 'UNKNOWN') {
-        return sendJson(res, 404, {
-          code: 'BILL_NOT_FOUND',
-          message: `No bill for meter ${meter}`,
-        });
-      }
-      if (control === 'REFUSE') {
-        // Inquiry still returns the bill; only payment is refused.
-      }
+      // Inquiry still returns the bill for REFUSE; only payment is refused.
+      if (await respondToFailureControl(res, control, meter, false)) return;
       return sendJson(res, 200, {
         meterNumber: meter,
         amountDue: ELECTROCO_AMOUNT_DUE,
@@ -99,25 +111,7 @@ function createMockServer() {
       }
       const meter = String(body.meterNumber ?? '');
       const control = failureControl(meter);
-      if (control === 'TIMEOUT12') await delay(TIMEOUT12_DELAY_MS);
-      if (control === 'DOWN') {
-        return sendJson(res, 503, {
-          code: 'BILLER_UNAVAILABLE',
-          message: 'ElectroCo is down',
-        });
-      }
-      if (control === 'UNKNOWN') {
-        return sendJson(res, 404, {
-          code: 'BILL_NOT_FOUND',
-          message: `No bill for meter ${meter}`,
-        });
-      }
-      if (control === 'REFUSE') {
-        return sendJson(res, 422, {
-          code: 'ACCOUNT_REFUSED',
-          message: 'ElectroCo refused the payment for this account',
-        });
-      }
+      if (await respondToFailureControl(res, control, meter, true)) return;
       const reference = String(body.reference ?? '');
       if (!reference || !meter) {
         return sendJson(res, 400, {

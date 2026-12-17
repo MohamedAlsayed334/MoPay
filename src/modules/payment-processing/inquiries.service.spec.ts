@@ -24,8 +24,7 @@ describe('InquiryService (US-8/D-6)', () => {
       findOne: jest.fn(async () => null),
     };
     const catalog = {
-      assertActiveForNewWork: jest.fn(async () => undefined),
-      getServiceContext: jest.fn(async () => ({
+      getActiveServiceAndBiller: jest.fn(async () => ({
         service: { id: BILLER_SERVICE_ID, category: 'ELECTRICITY', billerId: BILLER_ID },
         biller: { id: BILLER_ID, code: 'ELECTROCO' },
       })),
