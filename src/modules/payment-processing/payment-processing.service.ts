@@ -662,10 +662,10 @@ export class PaymentProcessingService {
           });
           if (applied.applied) {
             await this.settleCompletedPayment(manager, applied.payment);
+            applied.payment.nextRequeryAt = null;
+            applied.payment.requeryCount = payment.requeryCount + 1;
+            await manager.save(applied.payment);
           }
-          applied.payment.nextRequeryAt = null;
-          applied.payment.requeryCount = payment.requeryCount + 1;
-          await manager.save(applied.payment);
           return true;
         }
 
@@ -676,9 +676,11 @@ export class PaymentProcessingService {
             reason: result.reason,
             actorUserId: null,
           });
-          applied.payment.nextRequeryAt = null;
-          applied.payment.requeryCount = payment.requeryCount + 1;
-          await manager.save(applied.payment);
+          if (applied.applied) {
+            applied.payment.nextRequeryAt = null;
+            applied.payment.requeryCount = payment.requeryCount + 1;
+            await manager.save(applied.payment);
+          }
           return true;
         }
 
