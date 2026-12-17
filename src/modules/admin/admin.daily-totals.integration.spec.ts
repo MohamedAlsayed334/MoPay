@@ -63,9 +63,12 @@ describeIfInfra('Admin daily totals (integration, US-28)', () => {
   });
 
   beforeEach(async () => {
+    // Preserve seeded system wallets (e.g. CARD_CLEARING) used by other suites.
     await dataSource.query(
-      'TRUNCATE "ledger_entries", "payment_events", "payments", "biller_services", "billers", "wallets", "users", "audit_logs", "config_settings" CASCADE',
+      'TRUNCATE "ledger_entries", "payment_events", "payments", "biller_services", "billers", "audit_logs", "config_settings" CASCADE',
     );
+    await dataSource.query('DELETE FROM "wallets" WHERE "system_code" IS NULL');
+    await dataSource.query('TRUNCATE "users" CASCADE');
   });
 
   async function loginAs(
@@ -89,26 +92,19 @@ describeIfInfra('Admin daily totals (integration, US-28)', () => {
 
   async function seedPayment(params: {
     ownerId: string;
+    walletId: string;
     billerServiceId: string;
     amount: string;
     fee: string;
     state: PaymentState;
     createdAt: string; // ISO timestamptz
   }) {
-    const wallet = await wallets.save(
-      wallets.create({
-        ownerUserId: params.ownerId,
-        kind: WalletKind.USER,
-        systemCode: null,
-        currency: 'EGP',
-      }),
-    );
     const total = (Number(params.amount) + Number(params.fee)).toFixed(2);
     const row = await payments.save(
       payments.create({
         reference: `PAY-${randomUUID()}`,
         initiatedByUserId: params.ownerId,
-        payerWalletId: wallet.id,
+        payerWalletId: params.walletId,
         billerServiceId: params.billerServiceId,
         accountRef: 'ACC-1',
         amount: params.amount,
@@ -200,9 +196,19 @@ describeIfInfra('Admin daily totals (integration, US-28)', () => {
       }),
     );
 
+    const payerWallet = await wallets.save(
+      wallets.create({
+        ownerUserId: payer.id,
+        kind: WalletKind.USER,
+        systemCode: null,
+        currency: 'EGP',
+      }),
+    );
+
     // 2026-06-10 in Africa/Cairo is UTC+3 in summer (EEST): Cairo midnight = 2026-06-09T21:00:00Z.
     await seedPayment({
       ownerId: payer.id,
+      walletId: payerWallet.id,
       billerServiceId: electroSvc.id,
       amount: '100.00',
       fee: '2.00',
@@ -211,6 +217,7 @@ describeIfInfra('Admin daily totals (integration, US-28)', () => {
     });
     await seedPayment({
       ownerId: payer.id,
+      walletId: payerWallet.id,
       billerServiceId: electroSvc.id,
       amount: '50.00',
       fee: '1.00',
@@ -219,6 +226,7 @@ describeIfInfra('Admin daily totals (integration, US-28)', () => {
     });
     await seedPayment({
       ownerId: payer.id,
+      walletId: payerWallet.id,
       billerServiceId: aquaSvc.id,
       amount: '70.00',
       fee: '3.00',
@@ -227,6 +235,7 @@ describeIfInfra('Admin daily totals (integration, US-28)', () => {
     });
     await seedPayment({
       ownerId: payer.id,
+      walletId: payerWallet.id,
       billerServiceId: aquaSvc.id,
       amount: '30.00',
       fee: '1.00',
@@ -236,6 +245,7 @@ describeIfInfra('Admin daily totals (integration, US-28)', () => {
     // Rejected same day: not counted as completed amount/fee and not a failure-per-biller in this report.
     await seedPayment({
       ownerId: payer.id,
+      walletId: payerWallet.id,
       billerServiceId: electroSvc.id,
       amount: '999.00',
       fee: '9.00',
@@ -245,6 +255,7 @@ describeIfInfra('Admin daily totals (integration, US-28)', () => {
     // Boundary: just before Cairo midnight (belongs to previous day).
     await seedPayment({
       ownerId: payer.id,
+      walletId: payerWallet.id,
       billerServiceId: electroSvc.id,
       amount: '5.00',
       fee: '0.50',
@@ -254,6 +265,7 @@ describeIfInfra('Admin daily totals (integration, US-28)', () => {
     // Next day.
     await seedPayment({
       ownerId: payer.id,
+      walletId: payerWallet.id,
       billerServiceId: aquaSvc.id,
       amount: '6.00',
       fee: '0.60',
