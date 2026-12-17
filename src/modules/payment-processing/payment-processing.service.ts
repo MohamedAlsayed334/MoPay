@@ -25,6 +25,7 @@ import {
   AttemptType,
 } from '../biller-integration/payment-attempt.entity';
 import { PaymentAttemptService } from '../biller-integration/payment-attempt.service';
+import { FraudService } from '../fraud/fraud.service';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
 import {
   assertNonNegativeMoney,
@@ -175,6 +176,7 @@ export class PaymentProcessingService {
     private readonly billerCatalog: BillerCatalogService,
     private readonly gateways: BillerGatewayFactory,
     private readonly paymentAttempts: PaymentAttemptService,
+    private readonly fraud: FraudService,
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
   ) {}
@@ -361,6 +363,35 @@ export class PaymentProcessingService {
       });
     } catch (err) {
       return this.replayAfterIdempotencyRace(err, requesterUserId, key, requestHash);
+    }
+
+    // T11/US-18/US-19/US-21: fraud checks run after the payment exists
+    // (so the attempt counts) and before money is held. A rejection and any
+    // velocity AUTO block commit in the same transaction.
+    const profile = await this.wallets.getPayerProfile(requesterUserId);
+    const decision = await this.dataSource.transaction(async (manager) => {
+      const locked = await this.lockPaymentById(manager, created.id);
+      const outcome = await this.fraud.evaluatePayment(
+        {
+          userId: requesterUserId,
+          role: profile.role,
+          verificationLevel: profile.verificationLevel,
+          amount: locked.amount,
+          paymentId: locked.id,
+        },
+        manager,
+      );
+      if (!outcome.allowed) {
+        await this.applyTransition(manager, locked, PaymentState.Rejected, {
+          reason: outcome.reason,
+          actorUserId: requesterUserId,
+        });
+      }
+      return outcome;
+    });
+    if (!decision.allowed) {
+      const rejected = await this.payments.findOneByOrFail({ id: created.id });
+      return this.toPaymentStatusView(rejected);
     }
 
     const held = await this.holdForPayment(created.id);

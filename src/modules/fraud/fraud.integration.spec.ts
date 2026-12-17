@@ -30,7 +30,6 @@ import { DatabaseModule } from '../platform/database/database.module';
 import { centsToMoney, moneyToCents } from '../platform/money/money';
 import { AccountBlock, BlockType } from './account-block.entity';
 import { FraudModule } from './fraud.module';
-import { FraudService } from './fraud.service';
 
 const nodeRequire = createRequire(__filename);
 const { createMockServer } = nodeRequire('../../../mocks/server.js') as {
@@ -63,7 +62,6 @@ describeIfInfra('Fraud checks: limits, velocity and account blocks (integration,
   let app: INestApplication;
   let payments: Repository<Payment>;
   let events: Repository<PaymentEvent>;
-  let inquiries: Repository<Inquiry>;
   let blocks: Repository<AccountBlock>;
   let ledger: Repository<LedgerEntry>;
   let audits: Repository<AuditLog>;
@@ -99,7 +97,6 @@ describeIfInfra('Fraud checks: limits, velocity and account blocks (integration,
     await app.init();
     payments = app.get(getRepositoryToken(Payment));
     events = app.get(getRepositoryToken(PaymentEvent));
-    inquiries = app.get(getRepositoryToken(Inquiry));
     blocks = app.get(getRepositoryToken(AccountBlock));
     ledger = app.get(getRepositoryToken(LedgerEntry));
     audits = app.get(getRepositoryToken(AuditLog));
