@@ -177,6 +177,44 @@ export class AccountsWalletService {
   }
 
   /**
+   * US-2: admin upgrades a customer to VERIFIED. Accounts & Wallet
+   * owns the users table (ADR-0003), so the user row change and its
+   * audit row commit in ONE transaction.
+   */
+  async verifyCustomer(
+    userId: string,
+    actorUserId: string | null,
+  ): Promise<{ userId: string; verificationLevel: VerificationLevel }> {
+    return this.dataSource.transaction(async (manager) => {
+      const userRepo = manager.getRepository(User);
+      const user = await userRepo.findOne({
+        where: { id: userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!user) {
+        throw new NotFoundException('User not found');
+      }
+
+      const previousVerificationLevel = user.verificationLevel;
+      user.verificationLevel = VerificationLevel.VERIFIED;
+      await userRepo.save(user);
+      await this.audit.record(manager, {
+        actorUserId,
+        action: 'USER_VERIFIED',
+        entityType: 'User',
+        entityId: user.id,
+        reason: 'admin upgraded customer to VERIFIED (US-2)',
+        details: {
+          phone: user.phone,
+          previousVerificationLevel,
+          verificationLevel: VerificationLevel.VERIFIED,
+        },
+      });
+      return { userId: user.id, verificationLevel: user.verificationLevel };
+    });
+  }
+
+  /**
    * Creates the single USER wallet for a newly registered customer
    * (US-1) inside the caller's transaction, so the user and wallet
    * rows commit or roll back together. Balance is derived from the
