@@ -30,6 +30,7 @@ docker-compose.yml
 
 - `main` is protected: changes arrive via PR, need one approving review from someone with write access, and the `build` CI check must pass.
 - Never paste real passwords, tokens or personal data into AI tools or committed files. Use `.env.example` placeholders and an untracked `.env`.
+- Never add AI co-author trailers or attribution footers to commits (no `Co-authored-by:` for OpenCode/Codebuff/Claude/Copilot/etc., no "Generated with ..." lines). The human author is the sole commit author.
 - Markdown is the source of truth for docs. The PDF and DOCX are exported from it and committed in `docs/`; re-export them after any docs change.
 - Append a row to `docs/prompt-log.md` immediately after any AI interaction that affects a deliverable.
 
