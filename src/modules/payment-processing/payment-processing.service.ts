@@ -137,6 +137,8 @@ export class PaymentProcessingService {
     private readonly dataSource: DataSource,
     @InjectRepository(Payment)
     private readonly payments: Repository<Payment>,
+    @InjectRepository(PaymentEvent)
+    private readonly events: Repository<PaymentEvent>,
     private readonly wallets: AccountsWalletService,
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
@@ -363,6 +365,22 @@ export class PaymentProcessingService {
       });
       return { applied: true, payment: updated };
     });
+  }
+
+  /**
+   * US-20: support payment lookup by reference with all events, oldest
+   * first. Returns null when the reference is unknown.
+   */
+  async getPaymentHistoryByReference(
+    reference: string,
+  ): Promise<{ payment: Payment; events: PaymentEvent[] } | null> {
+    const payment = await this.payments.findOne({ where: { reference } });
+    if (!payment) return null;
+    const events = await this.events.find({
+      where: { paymentId: payment.id },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+    return { payment, events };
   }
 
   /**
