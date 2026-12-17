@@ -1,0 +1,265 @@
+import { INestApplication } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
+import { DatabaseModule } from '../platform/database/database.module';
+import { AccountsWalletModule } from './accounts-wallet.module';
+import { AccountsWalletService } from './accounts-wallet.service';
+import { LedgerEntry } from './ledger-entry.entity';
+import { Wallet, WalletKind } from './wallet.entity';
+
+const describeIfInfra = process.env.DATABASE_URL ? describe : describe.skip;
+
+describeIfInfra('Accounts & Wallet ledger (integration)', () => {
+  let app: INestApplication;
+  let service: AccountsWalletService;
+  let wallets: Repository<Wallet>;
+  let ledger: Repository<LedgerEntry>;
+  let dataSource: DataSource;
+
+  beforeAll(async () => {
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({ isGlobal: true }),
+        DatabaseModule,
+        AccountsWalletModule,
+      ],
+    }).compile();
+
+    app = moduleFixture.createNestApplication();
+    await app.init();
+    service = app.get(AccountsWalletService);
+    wallets = app.get(getRepositoryToken(Wallet));
+    ledger = app.get(getRepositoryToken(LedgerEntry));
+    dataSource = app.get(DataSource);
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  beforeEach(async () => {
+    await dataSource.query('TRUNCATE "ledger_entries", "wallets" CASCADE');
+  });
+
+  async function createWallet(
+    overrides: Partial<Pick<Wallet, 'ownerUserId' | 'kind' | 'systemCode'>> = {},
+  ): Promise<Wallet> {
+    return wallets.save(
+      wallets.create({
+        ownerUserId: overrides.ownerUserId ?? null,
+        kind: overrides.kind ?? WalletKind.USER,
+        systemCode: overrides.systemCode ?? null,
+        currency: 'EGP',
+      }),
+    );
+  }
+
+  it('hold moves amount from available to held and writes balanced ledger entries in one transaction', async () => {
+    const wallet = await createWallet();
+    const transactionId = '11111111-1111-1111-1111-111111111111';
+    const paymentId = '22222222-2222-2222-2222-222222222222';
+
+    // Seed available funds via a ledger entry (opening balance).
+    await ledger.save(
+      ledger.create({
+        transactionId: '00000000-0000-0000-0000-000000000001',
+        walletId: wallet.id,
+        bucket: 'AVAILABLE',
+        amount: '1000.00',
+        type: 'CREDIT',
+        paymentId: null,
+        refundId: null,
+      }),
+    );
+
+    await service.hold({
+      walletId: wallet.id,
+      amount: '352.50',
+      paymentId,
+      transactionId,
+    });
+
+    const balance = await service.getBalance(wallet.id);
+    expect(balance).toEqual({ available: '647.50', held: '352.50' });
+
+    const entries = await ledger.find({
+      where: { transactionId },
+      order: { amount: 'ASC' },
+    });
+    expect(entries).toHaveLength(2);
+    expect(entries.map((e) => ({ bucket: e.bucket, amount: e.amount, type: e.type, paymentId: e.paymentId }))).toEqual([
+      { bucket: 'AVAILABLE', amount: '-352.50', type: 'HOLD', paymentId },
+      { bucket: 'HELD', amount: '352.50', type: 'HOLD', paymentId },
+    ]);
+
+    // Double-entry invariant: entries for the transaction sum to 0.
+    const sum = await dataSource.query(
+      `SELECT COALESCE(SUM(amount), 0) AS sum FROM ledger_entries WHERE transaction_id = $1`,
+      [transactionId],
+    );
+    expect(sum[0].sum).toBe('0.00');
+  });
+
+  it('release returns held funds to available and writes balanced ledger entries', async () => {
+    const wallet = await createWallet();
+    const paymentId = '33333333-3333-3333-3333-333333333333';
+    const transactionId = '44444444-4444-4444-4444-444444444444';
+
+    await ledger.save(
+      ledger.create({
+        transactionId: '00000000-0000-0000-0000-000000000002',
+        walletId: wallet.id,
+        bucket: 'HELD',
+        amount: '352.50',
+        type: 'HOLD',
+        paymentId,
+        refundId: null,
+      }),
+    );
+
+    await service.release({
+      walletId: wallet.id,
+      amount: '352.50',
+      paymentId,
+      transactionId,
+    });
+
+    expect(await service.getBalance(wallet.id)).toEqual({
+      available: '352.50',
+      held: '0.00',
+    });
+
+    const entries = await ledger.find({
+      where: { transactionId },
+      order: { amount: 'ASC' },
+    });
+    expect(entries).toHaveLength(2);
+    expect(entries.map((e) => ({ bucket: e.bucket, amount: e.amount, type: e.type }))).toEqual([
+      { bucket: 'HELD', amount: '-352.50', type: 'RELEASE' },
+      { bucket: 'AVAILABLE', amount: '352.50', type: 'RELEASE' },
+    ]);
+
+    const sum = await dataSource.query(
+      `SELECT COALESCE(SUM(amount), 0) AS sum FROM ledger_entries WHERE transaction_id = $1`,
+      [transactionId],
+    );
+    expect(sum[0].sum).toBe('0.00');
+  });
+
+  it('rejects a hold that would overspend and leaves the ledger unchanged', async () => {
+    const wallet = await createWallet();
+    await ledger.save(
+      ledger.create({
+        transactionId: '00000000-0000-0000-0000-000000000003',
+        walletId: wallet.id,
+        bucket: 'AVAILABLE',
+        amount: '100.00',
+        type: 'CREDIT',
+        paymentId: null,
+        refundId: null,
+      }),
+    );
+
+    await expect(
+      service.hold({
+        walletId: wallet.id,
+        amount: '352.50',
+        paymentId: '55555555-5555-5555-5555-555555555555',
+        transactionId: '66666666-6666-6666-6666-666666666666',
+      }),
+    ).rejects.toThrow('Insufficient available funds');
+
+    expect(await service.getBalance(wallet.id)).toEqual({
+      available: '100.00',
+      held: '0.00',
+    });
+    const entries = await ledger.count({ where: { walletId: wallet.id } });
+    expect(entries).toBe(1);
+  });
+
+  it('concurrent holds on one wallet cannot both spend the same available funds', async () => {
+    const wallet = await createWallet();
+    await ledger.save(
+      ledger.create({
+        transactionId: '00000000-0000-0000-0000-000000000004',
+        walletId: wallet.id,
+        bucket: 'AVAILABLE',
+        amount: '600.00',
+        type: 'CREDIT',
+        paymentId: null,
+        refundId: null,
+      }),
+    );
+
+    const results = await Promise.allSettled([
+      service.hold({
+        walletId: wallet.id,
+        amount: '352.50',
+        paymentId: '77777777-7777-7777-7777-777777777777',
+        transactionId: '88888888-8888-8888-8888-888888888888',
+      }),
+      service.hold({
+        walletId: wallet.id,
+        amount: '352.50',
+        paymentId: '99999999-9999-9999-9999-999999999999',
+        transactionId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+      }),
+    ]);
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+    expect(await service.getBalance(wallet.id)).toEqual({
+      available: '247.50',
+      held: '352.50',
+    });
+  });
+
+  it('settle moves the held total to clearing and fee income with zero-sum entries', async () => {
+    const payer = await createWallet();
+    const clearing = await createWallet({ kind: WalletKind.SYSTEM, systemCode: 'BILLER_CLEARING' });
+    const feeIncome = await createWallet({ kind: WalletKind.SYSTEM, systemCode: 'FEE_INCOME' });
+    const paymentId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    const transactionId = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+
+    await ledger.save(
+      ledger.create({
+        transactionId: '00000000-0000-0000-0000-000000000005',
+        walletId: payer.id,
+        bucket: 'HELD',
+        amount: '352.50',
+        type: 'HOLD',
+        paymentId,
+        refundId: null,
+      }),
+    );
+
+    await service.settle({
+      payerWalletId: payer.id,
+      billerClearingWalletId: clearing.id,
+      feeIncomeWalletId: feeIncome.id,
+      amount: '350.00',
+      fee: '2.50',
+      paymentId,
+      transactionId,
+    });
+
+    expect(await service.getBalance(payer.id)).toEqual({ available: '0.00', held: '0.00' });
+    expect(await service.getBalance(clearing.id)).toEqual({ available: '350.00', held: '0.00' });
+    expect(await service.getBalance(feeIncome.id)).toEqual({ available: '2.50', held: '0.00' });
+
+    const entries = await ledger.find({ where: { transactionId } });
+    expect(entries).toHaveLength(3);
+    expect(entries.reduce((acc, e) => acc + Number(e.amount), 0)).toBeCloseTo(0);
+  });
+
+  it('wallets table has no balance column', async () => {
+    const columns = await dataSource.query(
+      `SELECT column_name FROM information_schema.columns WHERE table_name = 'wallets'`,
+    );
+    const names = columns.map((c: { column_name: string }) => c.column_name);
+    expect(names).not.toContain('balance');
+    expect(names.some((n: string) => n.includes('balance'))).toBe(false);
+  });
+});
