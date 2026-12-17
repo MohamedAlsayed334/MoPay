@@ -4,14 +4,16 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
 import { DataSource, Repository } from 'typeorm';
+import { SeedDefaultConfig1765900900000 } from '../../database/migrations/1765900900000-SeedDefaultConfig';
 import { AccountsWalletModule } from '../accounts-wallet/accounts-wallet.module';
 import { AuthModule } from '../auth/auth.module';
 import { hashPassword } from '../auth/password';
 import { User } from '../auth/user.entity';
 import { UserRole } from '../auth/user-role.enum';
 import { VerificationLevel } from '../auth/verification-level.enum';
+import { FeesModule } from '../fees/fees.module';
+import { FeesService } from '../fees/fees.service';
 import { AuditModule } from '../platform/audit/audit.module';
-import { ConfigSetting } from '../platform/config/config-setting.entity';
 import { CONFIG_PORT, ConfigPort } from '../platform/config/config.port';
 import { PlatformConfigModule } from '../platform/config/platform-config.module';
 import { DatabaseModule } from '../platform/database/database.module';
@@ -23,8 +25,8 @@ describeIfInfra('Admin config and verification API (integration, US-2/US-24)', (
   let app: INestApplication;
   let dataSource: DataSource;
   let users: Repository<User>;
-  let configRepo: Repository<ConfigSetting>;
   let configPort: ConfigPort;
+  let fees: FeesService;
 
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -35,6 +37,7 @@ describeIfInfra('Admin config and verification API (integration, US-2/US-24)', (
         PlatformConfigModule,
         AuthModule,
         AccountsWalletModule,
+        FeesModule,
         AdminModule,
       ],
     }).compile();
@@ -43,8 +46,13 @@ describeIfInfra('Admin config and verification API (integration, US-2/US-24)', (
     await app.init();
     dataSource = app.get(DataSource);
     users = app.get(getRepositoryToken(User));
-    configRepo = dataSource.getRepository(ConfigSetting);
     configPort = app.get<ConfigPort>(CONFIG_PORT);
+    fees = app.get(FeesService);
+
+    const runner = dataSource.createQueryRunner();
+    await runner.connect();
+    await new SeedDefaultConfig1765900900000().up(runner);
+    await runner.release();
   });
 
   afterAll(async () => {
@@ -53,7 +61,23 @@ describeIfInfra('Admin config and verification API (integration, US-2/US-24)', (
 
   beforeEach(async () => {
     await dataSource.query(
-      'TRUNCATE "audit_logs", "config_settings", "users" CASCADE',
+      'TRUNCATE "audit_logs", "users" CASCADE',
+    );
+    await dataSource.query(`
+      UPDATE "config_settings"
+      SET "value" = CASE "key"
+        WHEN 'daily_limit_basic' THEN '5000'
+        WHEN 'daily_limit_verified' THEN '30000'
+        ELSE "value"
+      END,
+      "updated_by" = NULL
+    `);
+  });
+
+  afterEach(async () => {
+    await dataSource.query(
+      `UPDATE "fee_rules" SET "fixed_fee" = 2.50 WHERE "id" = $1`,
+      ['00000000-0000-0000-0000-000000000201'],
     );
   });
 
@@ -79,14 +103,8 @@ describeIfInfra('Admin config and verification API (integration, US-2/US-24)', (
 
   it('US-24/NFR-8: admin edits daily_limit_basic from 5000 to 6000, CONFIG_PORT sees it with no restart, and the change is audited', async () => {
     const admin = await loginAs('+2010000000331', UserRole.ADMIN);
-    await configRepo.save(
-      configRepo.create({
-        key: 'daily_limit_basic',
-        value: '5000',
-        updatedBy: null,
-      }),
-    );
     await expect(configPort.get('daily_limit_basic')).resolves.toBe('5000');
+    await expect(configPort.get('daily_limit_verified')).resolves.toBe('30000');
 
     const response = await request(app.getHttpServer())
       .patch('/admin/config/daily_limit_basic')
@@ -166,18 +184,112 @@ describeIfInfra('Admin config and verification API (integration, US-2/US-24)', (
       .expect(404);
   });
 
+  it('US-24: rejects invalid limit values and keeps the old value', async () => {
+    const admin = await loginAs('+2010000000338', UserRole.ADMIN);
+
+    for (const value of ['-500', 'abc', '0']) {
+      await request(app.getHttpServer())
+        .patch('/admin/config/daily_limit_basic')
+        .set('Authorization', `Bearer ${admin.token}`)
+        .send({ value })
+        .expect(400);
+    }
+
+    await expect(configPort.get('daily_limit_basic')).resolves.toBe('5000');
+  });
+
+  it('US-2: repeated verify of an already VERIFIED customer writes no extra audit row', async () => {
+    const admin = await loginAs('+2010000000339', UserRole.ADMIN);
+    const customer = await loginAs('+2010000000340', UserRole.CUSTOMER);
+
+    await request(app.getHttpServer())
+      .post(`/admin/users/${customer.userId}/verify`)
+      .set('Authorization', `Bearer ${admin.token}`)
+      .send({})
+      .expect(200);
+    const second = await request(app.getHttpServer())
+      .post(`/admin/users/${customer.userId}/verify`)
+      .set('Authorization', `Bearer ${admin.token}`)
+      .send({})
+      .expect(200);
+
+    expect(second.body).toMatchObject({
+      userId: customer.userId,
+      verificationLevel: VerificationLevel.VERIFIED,
+    });
+    const auditRows = await dataSource.query(
+      'SELECT "action" FROM "audit_logs" WHERE "action" = $1',
+      ['USER_VERIFIED'],
+    );
+    expect(auditRows).toHaveLength(1);
+  });
+
+  it('US-24: admin edits a fee rule, the next fee uses it, and the change is audited; non-admins get 403', async () => {
+    const admin = await loginAs('+2010000000341', UserRole.ADMIN);
+    const customer = await loginAs('+2010000000342', UserRole.CUSTOMER);
+    const support = await loginAs('+2010000000343', UserRole.SUPPORT);
+    const ruleId = '00000000-0000-0000-0000-000000000201';
+
+    await expect(
+      fees.calculateFee({ category: 'ELECTRICITY', amount: '75.00' }),
+    ).resolves.toBe('2.50');
+
+    const response = await request(app.getHttpServer())
+      .patch(`/admin/fee-rules/${ruleId}`)
+      .set('Authorization', `Bearer ${admin.token}`)
+      .send({ fixedFee: '3.25' })
+      .expect(200);
+
+    expect(response.body).toMatchObject({ id: ruleId, fixedFee: '3.25' });
+    await expect(
+      fees.calculateFee({ category: 'ELECTRICITY', amount: '75.00' }),
+    ).resolves.toBe('3.25');
+
+    const auditRows = await dataSource.query(
+      'SELECT "actor_user_id", "action", "entity_type", "entity_id", "details" FROM "audit_logs" WHERE "action" = $1',
+      ['FEE_RULE_UPDATED'],
+    );
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]).toMatchObject({
+      actor_user_id: admin.userId,
+      action: 'FEE_RULE_UPDATED',
+      entity_type: 'FeeRule',
+      entity_id: ruleId,
+    });
+    expect(auditRows[0].details).toMatchObject({
+      ruleId,
+      oldValues: { fixedFee: '2.50' },
+      newValues: { fixedFee: '3.25' },
+    });
+
+    await request(app.getHttpServer())
+      .patch(`/admin/fee-rules/${ruleId}`)
+      .set('Authorization', `Bearer ${admin.token}`)
+      .send({ fixedFee: '-1' })
+      .expect(400);
+    await request(app.getHttpServer())
+      .patch('/admin/fee-rules/00000000-0000-0000-0000-000000000999')
+      .set('Authorization', `Bearer ${admin.token}`)
+      .send({ fixedFee: '3.25' })
+      .expect(404);
+
+    for (const token of [customer.token, support.token]) {
+      await request(app.getHttpServer())
+        .patch(`/admin/fee-rules/${ruleId}`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ fixedFee: '9.99' })
+        .expect(403);
+    }
+    await expect(
+      fees.calculateFee({ category: 'ELECTRICITY', amount: '75.00' }),
+    ).resolves.toBe('3.25');
+  });
+
   it('US-2/US-24: customer and SUPPORT tokens get 403 on both admin routes', async () => {
     const admin = await loginAs('+2010000000334', UserRole.ADMIN);
     const customer = await loginAs('+2010000000335', UserRole.CUSTOMER);
     const support = await loginAs('+2010000000336', UserRole.SUPPORT);
     const target = await loginAs('+2010000000337', UserRole.CUSTOMER);
-    await configRepo.save(
-      configRepo.create({
-        key: 'daily_limit_basic',
-        value: '5000',
-        updatedBy: null,
-      }),
-    );
     expect(admin.token).toBeTruthy();
 
     for (const token of [customer.token, support.token]) {
