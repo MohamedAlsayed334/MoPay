@@ -109,6 +109,10 @@ export interface WalletView extends WalletBalance {
   total: number;
 }
 
+export interface NotificationTarget {
+  phone: string;
+}
+
 @Injectable()
 export class AccountsWalletService {
   constructor(
@@ -218,6 +222,25 @@ export class AccountsWalletService {
       });
       return { userId: user.id, verificationLevel: user.verificationLevel };
     });
+  }
+
+  /**
+   * ADR-0002 / phase2-spec §2: reads contact details at outbox-write time
+   * inside the monolith so downstream workers never read users/wallets.
+   */
+  async getNotificationTarget(
+    userId: string,
+    entityManager?: EntityManager,
+  ): Promise<NotificationTarget | null> {
+    if (!UUID_PATTERN.test(userId)) {
+      return null;
+    }
+    const repo = entityManager ? entityManager.getRepository(User) : this.users;
+    const user = await repo.findOne({ where: { id: userId } });
+    if (!user) {
+      return null;
+    }
+    return { phone: user.phone };
   }
 
   /**

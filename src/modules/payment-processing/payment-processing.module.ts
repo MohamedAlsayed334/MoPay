@@ -5,6 +5,7 @@ import { AuthModule } from '../auth/auth.module';
 import { AuditModule } from '../platform/audit/audit.module';
 import { Payment } from './payment.entity';
 import { PaymentEvent } from './payment-event.entity';
+import { OutboxEvent } from './outbox-event.entity';
 import { PaymentProcessingController } from './payment-processing.controller';
 import { PaymentProcessingService } from './payment-processing.service';
 
@@ -17,7 +18,7 @@ import { PaymentProcessingService } from './payment-processing.service';
     AuthModule,
     // Resolves the requester's wallet as the payer wallet for pay.
     AccountsWalletModule,
-    TypeOrmModule.forFeature([Payment, PaymentEvent]),
+    TypeOrmModule.forFeature([Payment, PaymentEvent, OutboxEvent]),
   ],
   controllers: [PaymentProcessingController],
   providers: [PaymentProcessingService],

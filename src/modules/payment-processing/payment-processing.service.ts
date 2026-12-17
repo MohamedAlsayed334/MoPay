@@ -22,6 +22,11 @@ import {
 } from '../platform/money/money';
 import { Payment, PaymentState } from './payment.entity';
 import { PaymentEvent } from './payment-event.entity';
+import {
+  OUTBOX_EVENT_TYPE_BY_STATE,
+  OutboxEvent,
+  OutboxStatus,
+} from './outbox-event.entity';
 import { handlerFor, type BillerOutcome } from './payment-states';
 
 export type { BillerOutcome } from './payment-states';
@@ -473,6 +478,40 @@ export class PaymentProcessingService {
       reason,
       details: { fromState: from, toState: to, reference: payment.reference },
     });
+
+    const outboxType = OUTBOX_EVENT_TYPE_BY_STATE[to];
+    if (outboxType) {
+      const eventId = randomUUID();
+      const notificationTarget = await this.wallets.getNotificationTarget(
+        saved.initiatedByUserId,
+        manager,
+      );
+      await manager.save(
+        manager.create(OutboxEvent, {
+          id: eventId,
+          eventType: outboxType,
+          paymentId: saved.id,
+          status: OutboxStatus.PENDING,
+          attempts: 0,
+          lastError: null,
+          publishedAt: null,
+          payload: {
+            event_id: eventId,
+            occurred_at: new Date().toISOString(),
+            payment_reference: saved.reference,
+            requester_user_id: saved.initiatedByUserId,
+            payer_wallet_id: saved.payerWalletId,
+            biller_service_id: saved.billerServiceId,
+            amount: saved.amount,
+            fee: saved.fee,
+            total: saved.total,
+            state: to,
+            reason: saved.reason,
+            notification_target: notificationTarget,
+          },
+        }),
+      );
+    }
 
     return saved;
   }
