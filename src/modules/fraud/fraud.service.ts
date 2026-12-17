@@ -1,6 +1,5 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
+import { DataSource, EntityManager, IsNull } from 'typeorm';
 import { UserRole } from '../auth/user-role.enum';
 import { VerificationLevel } from '../auth/verification-level.enum';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
@@ -9,25 +8,14 @@ import { moneyToCents } from '../platform/money/money';
 import { AccountBlock, BlockType } from './account-block.entity';
 import { startOfCairoDay } from './cairo-time';
 import { FRAUD_HISTORY_PORT, FraudHistoryPort } from './fraud-history.port';
-
-export type FraudRejectionReason =
-  | 'ACCOUNT_BLOCKED'
-  | 'AMOUNT_OUT_OF_RANGE'
-  | 'DAILY_LIMIT_EXCEEDED'
-  | 'VELOCITY_LIMIT_EXCEEDED';
-
-export type FraudDecision =
-  | { allowed: true }
-  | { allowed: false; reason: FraudRejectionReason };
-
-export interface FraudCheckParams {
-  userId: string;
-  role: UserRole;
-  verificationLevel: VerificationLevel;
-  amount: string;
-  /** Current payment row, excluded from the attempt count (D-4). */
-  paymentId: string;
-}
+import {
+  FraudCheckParams,
+  FraudDecision,
+  FraudLimits,
+  FraudRuleContext,
+} from './fraud.types';
+import { FraudRule } from './rules/fraud-rule';
+import { buildFraudChain } from './rules/fraud-rule-chain';
 
 export interface SupportBlockParams {
   userId: string;
@@ -51,21 +39,25 @@ const MAX_REASON_LENGTH = 120;
 
 @Injectable()
 export class FraudService {
+  private readonly chain: FraudRule;
+
   constructor(
     private readonly dataSource: DataSource,
-    @InjectRepository(AccountBlock)
-    private readonly blocks: Repository<AccountBlock>,
     @Inject(CONFIG_PORT)
     private readonly config: ConfigPort,
     @Inject(FRAUD_HISTORY_PORT)
     private readonly history: FraudHistoryPort,
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
-  ) {}
+  ) {
+    this.chain = buildFraudChain();
+  }
 
   /**
-   * Evaluates the fraud rules for one payment, in order: blocked account,
-   * amount range, daily limit, velocity. A velocity rejection stores an
+   * Evaluates the fraud rules for one payment by running the Chain of
+   * Responsibility (blocked account, amount range, daily limit, velocity).
+   * The required facts are gathered once, then each pure rule decides
+   * whether to reject or pass to the next. A velocity rejection stores an
    * AUTO block in the same transaction. Runs inside the caller's
    * transaction when a manager is given, so block + rejection commit
    * together.
@@ -88,77 +80,85 @@ export class FraudService {
     params: FraudCheckParams,
     now: Date,
   ): Promise<FraudDecision> {
+    const limits = await this.resolveLimits(params);
     const activeBlock = await this.findActiveBlock(manager, params.userId, now);
-    if (activeBlock) {
-      return { allowed: false, reason: 'ACCOUNT_BLOCKED' };
-    }
-
-    const amountCents = moneyToCents(params.amount);
-    const minCents = await this.configMoneyCents('min_amount');
-    const maxCents = await this.configMoneyCents('max_amount');
-    if (amountCents < minCents || amountCents > maxCents) {
-      return { allowed: false, reason: 'AMOUNT_OUT_OF_RANGE' };
-    }
-
     // D-2: daily totals reset at midnight Africa/Cairo; D-1 counts only
     // in-flight and completed payments (the history port filters states).
-    const dayStart = startOfCairoDay(now);
-    const usedToday = await this.history.dailyBillTotal(params.userId, dayStart);
-    const limitKey =
+    const usedToday = await this.history.dailyBillTotal(
+      params.userId,
+      startOfCairoDay(now),
+    );
+    // D-4: every new attempt counts, including rejected ones; replays with
+    // the same idempotency key never create a payment row, and the current
+    // payment is excluded from the count.
+    const priorAttempts =
+      limits.velocityMaxAttempts > 0
+        ? await this.history.countAttemptsSince(
+            params.userId,
+            new Date(now.getTime() - limits.velocityWindowSeconds * 1000),
+            params.paymentId,
+          )
+        : 0;
+
+    const context: FraudRuleContext = {
+      amountCents: moneyToCents(params.amount),
+      hasActiveBlock: activeBlock !== null,
+      usedTodayCents: moneyToCents(usedToday),
+      priorAttempts,
+      limits,
+      recordAutoBlock: () => this.recordAutoBlock(manager, params, limits, now),
+    };
+    return this.chain.handle(context);
+  }
+
+  private async resolveLimits(params: FraudCheckParams): Promise<FraudLimits> {
+    // D-8: agents have their own daily limit and velocity setting.
+    const dailyLimitKey =
       params.role === UserRole.AGENT
         ? 'daily_limit_agent'
         : params.verificationLevel === VerificationLevel.VERIFIED
           ? 'daily_limit_verified'
           : 'daily_limit_basic';
-    const limitCents = await this.configMoneyCents(limitKey);
-    if (moneyToCents(usedToday) + amountCents > limitCents) {
-      return { allowed: false, reason: 'DAILY_LIMIT_EXCEEDED' };
-    }
-
-    // D-4: every new attempt counts, including rejected ones; replays with
-    // the same idempotency key never create a payment row, and the current
-    // payment is excluded from the count. D-8: agents have their own
-    // velocity setting (default 0 = no velocity rule).
-    const maxAttemptsKey =
+    const velocityKey =
       params.role === UserRole.AGENT
         ? 'velocity_max_attempts_agent'
         : 'velocity_max_attempts';
-    const maxAttempts = await this.configInteger(maxAttemptsKey);
-    if (maxAttempts > 0) {
-      const windowSeconds = await this.configInteger('velocity_window_seconds');
-      const since = new Date(now.getTime() - windowSeconds * 1000);
-      const priorAttempts = await this.history.countAttemptsSince(
-        params.userId,
-        since,
-        params.paymentId,
-      );
-      if (priorAttempts >= maxAttempts) {
-        const blockSeconds = await this.configInteger('velocity_block_seconds');
-        const block = await this.createBlock(manager, {
-          userId: params.userId,
-          blockType: BlockType.AUTO,
-          reason: 'VELOCITY_LIMIT_EXCEEDED',
-          startsAt: now,
-          expiresAt: new Date(now.getTime() + blockSeconds * 1000),
-          createdByUserId: null,
-        });
-        await this.audit.record(manager, {
-          actorUserId: null,
-          action: 'ACCOUNT_BLOCKED',
-          entityType: 'AccountBlock',
-          entityId: block.id,
-          reason: 'velocity limit exceeded (auto block)',
-          details: {
-            userId: params.userId,
-            blockType: BlockType.AUTO,
-            expiresAt: block.expiresAt,
-          },
-        });
-        return { allowed: false, reason: 'VELOCITY_LIMIT_EXCEEDED' };
-      }
-    }
+    return {
+      minAmountCents: await this.configMoneyCents('min_amount'),
+      maxAmountCents: await this.configMoneyCents('max_amount'),
+      dailyLimitCents: await this.configMoneyCents(dailyLimitKey),
+      velocityMaxAttempts: await this.configInteger(velocityKey),
+      velocityWindowSeconds: await this.configInteger('velocity_window_seconds'),
+      velocityBlockSeconds: await this.configInteger('velocity_block_seconds'),
+    };
+  }
 
-    return { allowed: true };
+  private async recordAutoBlock(
+    manager: EntityManager,
+    params: FraudCheckParams,
+    limits: FraudLimits,
+    now: Date,
+  ): Promise<void> {
+    const block = await this.createBlock(manager, {
+      userId: params.userId,
+      blockType: BlockType.AUTO,
+      reason: 'VELOCITY_LIMIT_EXCEEDED',
+      startsAt: now,
+      expiresAt: new Date(now.getTime() + limits.velocityBlockSeconds * 1000),
+      createdByUserId: null,
+    });
+    await this.audit.record(manager, {
+      actorUserId: null,
+      action: 'ACCOUNT_BLOCKED',
+      entityType: 'AccountBlock',
+      entityId: block.id,
+      reason: 'velocity limit exceeded (auto block)',
+      details: {
+        userId: params.userId,
+        blockType: BlockType.AUTO,
+        expiresAt: block.expiresAt,
+      },
+    });
   }
 
   /** US-21: support creates a MANUAL block that stays until it is lifted. */
