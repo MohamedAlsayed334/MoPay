@@ -11,9 +11,15 @@ export class TypeOrmAuditReadPort implements AuditReadPort {
     private readonly auditLogs: Repository<AuditLog>,
   ) {}
 
-  list(): Promise<AuditLog[]> {
-    return this.auditLogs.find({
+  async list(
+    page: number,
+    size: number,
+  ): Promise<{ items: AuditLog[]; total: number }> {
+    const [items, total] = await this.auditLogs.findAndCount({
       order: { createdAt: 'DESC', id: 'DESC' },
+      skip: (page - 1) * size,
+      take: size,
     });
+    return { items, total };
   }
 }

@@ -182,9 +182,11 @@ describeIfInfra('Support payment search and audit view (integration, T22)', () =
       .get('/support/audit-logs')
       .set('Authorization', `Bearer ${supportToken}`)
       .expect(200);
-    expect(Array.isArray(list.body)).toBe(true);
-    expect(list.body.length).toBeGreaterThan(0);
-    const row = list.body[0];
+    expect(list.body).toMatchObject({ page: 1, size: 10 });
+    expect(Array.isArray(list.body.items)).toBe(true);
+    expect(list.body.items.length).toBeGreaterThan(0);
+    expect(list.body.total).toBeGreaterThanOrEqual(list.body.items.length);
+    const row = list.body.items[0];
 
     await request(app.getHttpServer())
       .patch(`/support/audit-logs/${row.id}`)
@@ -205,8 +207,35 @@ describeIfInfra('Support payment search and audit view (integration, T22)', () =
       .get('/support/audit-logs')
       .set('Authorization', `Bearer ${supportToken}`)
       .expect(200);
-    expect(after.body.find((item: { id: string }) => item.id === row.id)).toMatchObject({
+    expect(after.body.items.find((item: { id: string }) => item.id === row.id)).toMatchObject({
       reason: row.reason,
     });
+  });
+
+  it('US-25: audit-log list is paged and capped', async () => {
+    const supportToken = await loginAs('+2010000000506', UserRole.SUPPORT);
+    await seedPayment();
+
+    const first = await request(app.getHttpServer())
+      .get('/support/audit-logs?page=1&size=2')
+      .set('Authorization', `Bearer ${supportToken}`)
+      .expect(200);
+    expect(first.body).toMatchObject({ page: 1, size: 2 });
+    expect(first.body.items).toHaveLength(2);
+    expect(first.body.total).toBeGreaterThan(2);
+
+    const second = await request(app.getHttpServer())
+      .get('/support/audit-logs?page=2&size=2')
+      .set('Authorization', `Bearer ${supportToken}`)
+      .expect(200);
+    expect(second.body).toMatchObject({ page: 2, size: 2 });
+    expect(second.body.items).toHaveLength(2);
+    expect(second.body.items[0].id).not.toBe(first.body.items[0].id);
+
+    const capped = await request(app.getHttpServer())
+      .get('/support/audit-logs?page=0&size=1000')
+      .set('Authorization', `Bearer ${supportToken}`)
+      .expect(200);
+    expect(capped.body).toMatchObject({ page: 1, size: 100 });
   });
 });

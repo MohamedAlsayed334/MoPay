@@ -1,4 +1,4 @@
-import { Controller, Get, Param, UseGuards } from '@nestjs/common';
+import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
@@ -17,9 +17,12 @@ export class SupportController {
     return this.support.searchPayment(reference);
   }
 
-  /** US-25: read-only audit log view. */
+  /** US-25: paged read-only audit log view. */
   @Get('audit-logs')
-  listAuditLogs() {
-    return this.support.listAuditLogs();
+  listAuditLogs(@Query('page') page?: string, @Query('size') size?: string) {
+    return this.support.listAuditLogs(
+      page === undefined ? 1 : Number(page),
+      size === undefined ? 10 : Number(size),
+    );
   }
 }

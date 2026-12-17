@@ -35,8 +35,11 @@ export class SupportService {
     };
   }
 
-  /** US-25: read-only audit log view; no edit/delete path exists. */
-  listAuditLogs() {
-    return this.auditRead.list();
+  /** US-25: paged read-only audit log view; no edit/delete path exists. */
+  async listAuditLogs(page = 1, size = 10) {
+    const safePage = Math.max(1, Math.trunc(page) || 1);
+    const safeSize = Math.min(100, Math.max(1, Math.trunc(size) || 10));
+    const { items, total } = await this.auditRead.list(safePage, safeSize);
+    return { items, total, page: safePage, size: safeSize };
   }
 }
