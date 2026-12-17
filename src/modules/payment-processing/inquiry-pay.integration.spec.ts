@@ -1,0 +1,276 @@
+import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
+import { AddressInfo } from 'node:net';
+import { Server } from 'node:http';
+import { INestApplication } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import request from 'supertest';
+import { DataSource, Repository } from 'typeorm';
+import { AccountsWalletModule } from '../accounts-wallet/accounts-wallet.module';
+import { AccountsWalletService } from '../accounts-wallet/accounts-wallet.service';
+import { LedgerEntry } from '../accounts-wallet/ledger-entry.entity';
+import { AuthModule } from '../auth/auth.module';
+import { BillerCatalogModule } from '../biller-catalog/biller-catalog.module';
+import { BillerCatalogService } from '../biller-catalog/biller-catalog.service';
+import { Biller } from '../biller-catalog/biller.entity';
+import { BillerService } from '../biller-catalog/biller-service.entity';
+import { BillerIntegrationModule } from '../biller-integration/biller-integration.module';
+import { FeesModule } from '../fees/fees.module';
+import { AuditModule } from '../platform/audit/audit.module';
+import { DatabaseModule } from '../platform/database/database.module';
+import { Inquiry } from './inquiry.entity';
+import { Payment, PaymentState } from './payment.entity';
+import { PaymentEvent } from './payment-event.entity';
+import { PaymentProcessingModule } from './payment-processing.module';
+import { PaymentProcessingService } from './payment-processing.service';
+
+const nodeRequire = createRequire(__filename);
+const { createMockServer } = nodeRequire('../../../mocks/server.js') as {
+  createMockServer: () => Server;
+};
+
+const describeIfInfra = process.env.DATABASE_URL ? describe : describe.skip;
+
+// Seams under test (issue #20, US-8/US-9/D-6):
+// - POST /inquiries behind JwtAuthGuard: ElectroCo v1 inquiry snapshot with
+//   amount/fee/total and 10-minute expiry; BILL_NOT_FOUND and
+//   BILLER_UNAVAILABLE errors create no payment.
+// - POST /payments with inquiryId: happy-path pay moves Initiated ->
+//   FundsHeld -> SentToBiller -> Completed, returns a reference and charges
+//   amount plus fee.
+describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', () => {
+  let app: INestApplication;
+  let payments: Repository<Payment>;
+  let events: Repository<PaymentEvent>;
+  let inquiries: Repository<Inquiry>;
+  let ledger: Repository<LedgerEntry>;
+  let dataSource: DataSource;
+  let walletService: AccountsWalletService;
+  let catalogService: BillerCatalogService;
+  let paymentService: PaymentProcessingService;
+  let mockServer: Server;
+  const previousBaseUrl = process.env.ELECTROCO_BASE_URL;
+
+  beforeAll(async () => {
+    mockServer = createMockServer();
+    await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+    const address = mockServer.address() as AddressInfo;
+    process.env.ELECTROCO_BASE_URL = `http://127.0.0.1:${address.port}`;
+
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({ isGlobal: true }),
+        DatabaseModule,
+        AuditModule,
+        AuthModule,
+        AccountsWalletModule,
+        BillerCatalogModule,
+        FeesModule,
+        BillerIntegrationModule,
+        PaymentProcessingModule,
+      ],
+    }).compile();
+
+    app = moduleFixture.createNestApplication();
+    await app.init();
+    payments = app.get(getRepositoryToken(Payment));
+    events = app.get(getRepositoryToken(PaymentEvent));
+    inquiries = app.get(getRepositoryToken(Inquiry));
+    ledger = app.get(getRepositoryToken(LedgerEntry));
+    dataSource = app.get(DataSource);
+    walletService = app.get(AccountsWalletService);
+    catalogService = app.get(BillerCatalogService);
+    paymentService = app.get(PaymentProcessingService);
+  });
+
+  afterAll(async () => {
+    if (previousBaseUrl === undefined) {
+      delete process.env.ELECTROCO_BASE_URL;
+    } else {
+      process.env.ELECTROCO_BASE_URL = previousBaseUrl;
+    }
+    await app?.close();
+    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+  });
+
+  beforeEach(async () => {
+    await dataSource.query(
+      'TRUNCATE "payment_events", "payments", "inquiries", "ledger_entries", "audit_logs", "users" CASCADE',
+    );
+    await dataSource.query('DELETE FROM "wallets" WHERE "system_code" IS NULL');
+    await dataSource.query(
+      'DELETE FROM "biller_services"; DELETE FROM "billers"',
+    );
+  });
+
+  async function registerFundedUser(amount: string): Promise<{
+    token: string;
+    userId: string;
+    walletId: string;
+  }> {
+    const digits = String(Math.floor(10000000 + Math.random() * 89999999));
+    const response = await request(app.getHttpServer())
+      .post('/auth/register')
+      .send({ phone: `+2010${digits}`, password: 'correct-password' })
+      .expect(201);
+    const userId = response.body.userId as string;
+    const walletId = response.body.walletId as string;
+    await walletService.topUpCard({ ownerUserId: userId, amount });
+    return { token: response.body.accessToken as string, userId, walletId };
+  }
+
+  async function createElectroCoService(): Promise<string> {
+    const biller = await catalogService.createBiller({
+      name: 'ElectroCo',
+      code: 'ELECTROCO',
+    });
+    const service = await catalogService.createService(biller.id, {
+      name: 'Electricity bill',
+      code: 'ELECTRICITY',
+      category: 'ELECTRICITY',
+      requiredFields: ['meterNumber'],
+    });
+    return service.id;
+  }
+
+  it('US-8: a valid meter returns amount 350.00, fee 2.50 and total 352.50 with a 10-minute expiry, creating no payment', async () => {
+    const user = await registerFundedUser('1000.00');
+    const billerServiceId = await createElectroCoService();
+
+    const before = Date.now();
+    const response = await request(app.getHttpServer())
+      .post('/inquiries')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({ billerServiceId, accountRef: 'METER-001' })
+      .expect(201);
+
+    expect(response.body).toMatchObject({
+      billerServiceId,
+      accountRef: 'METER-001',
+      amount: '350.00',
+      fee: '2.50',
+      total: '352.50',
+    });
+    expect(typeof response.body.id).toBe('string');
+    expect(typeof response.body.billerReference).toBe('string');
+    const expiresAt = new Date(response.body.expiresAt).getTime();
+    expect(expiresAt).toBeGreaterThanOrEqual(before + 9 * 60 * 1000);
+    expect(expiresAt).toBeLessThanOrEqual(Date.now() + 11 * 60 * 1000);
+    expect(await payments.count()).toBe(0);
+    expect(await inquiries.count()).toBe(1);
+  });
+
+  it('US-8: an unknown meter returns BILL_NOT_FOUND and creates no payment', async () => {
+    const user = await registerFundedUser('1000.00');
+    const billerServiceId = await createElectroCoService();
+
+    const response = await request(app.getHttpServer())
+      .post('/inquiries')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({ billerServiceId, accountRef: 'UNKNOWN-999' })
+      .expect(404);
+
+    expect(response.body.code).toBe('BILL_NOT_FOUND');
+    expect(await payments.count()).toBe(0);
+    expect(await inquiries.count()).toBe(0);
+  });
+
+  it('US-8: an unreachable biller returns BILLER_UNAVAILABLE', async () => {
+    const user = await registerFundedUser('1000.00');
+    const billerServiceId = await createElectroCoService();
+
+    const response = await request(app.getHttpServer())
+      .post('/inquiries')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({ billerServiceId, accountRef: 'METER-DOWN' })
+      .expect(503);
+
+    expect(response.body.code).toBe('BILLER_UNAVAILABLE');
+    expect(await payments.count()).toBe(0);
+  });
+
+  it('US-9: paying with an inquiry moves Initiated -> FundsHeld -> SentToBiller -> Completed and charges amount plus fee', async () => {
+    const user = await registerFundedUser('1000.00');
+    const billerServiceId = await createElectroCoService();
+
+    const inquiry = await request(app.getHttpServer())
+      .post('/inquiries')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({ billerServiceId, accountRef: 'METER-001' })
+      .expect(201);
+
+    const paid = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${user.token}`)
+      .set('Idempotency-Key', 'inquiry-pay-001')
+      .send({ inquiryId: inquiry.body.id })
+      .expect(201);
+
+    expect(paid.body.reference).toMatch(/^PAY-/);
+    expect(paid.body.state).toBe(PaymentState.Completed);
+    expect(paid.body).toMatchObject({
+      amount: '350.00',
+      fee: '2.50',
+      total: '352.50',
+      billerServiceId,
+      accountRef: 'METER-001',
+    });
+
+    const payment = await payments.findOneByOrFail({ reference: paid.body.reference });
+    const paymentEvents = await events.find({
+      where: { paymentId: payment.id },
+      order: { createdAt: 'ASC' },
+    });
+    expect(paymentEvents.map((e) => e.toState)).toEqual([
+      PaymentState.FundsHeld,
+      PaymentState.SentToBiller,
+      PaymentState.Completed,
+    ]);
+
+    expect(await walletService.getBalance(user.walletId)).toEqual({
+      available: '647.50',
+      held: '0.00',
+    });
+
+    const paymentLedger = await ledger.find({ where: { paymentId: payment.id } });
+    const byWallet = new Map<string, bigint>();
+    for (const entry of paymentLedger) {
+      const cents = BigInt(Math.round(Number(entry.amount) * 100));
+      byWallet.set(entry.walletId, (byWallet.get(entry.walletId) ?? 0n) + cents);
+    }
+    const clearingId = '00000000-0000-0000-0000-000000000102';
+    const feeIncomeId = '00000000-0000-0000-0000-000000000101';
+    expect(byWallet.get(clearingId)).toBe(35000n);
+    expect(byWallet.get(feeIncomeId)).toBe(250n);
+    expect(byWallet.get(user.walletId)).toBe(-35250n);
+  });
+
+  it('D-6: an expired inquiry is refused and creates no payment', async () => {
+    const user = await registerFundedUser('1000.00');
+    const billerServiceId = await createElectroCoService();
+    const inquiry = await request(app.getHttpServer())
+      .post('/inquiries')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({ billerServiceId, accountRef: 'METER-001' })
+      .expect(201);
+
+    await inquiries.update(
+      { id: inquiry.body.id },
+      { expiresAt: new Date(Date.now() - 1000) },
+    );
+
+    const response = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${user.token}`)
+      .set('Idempotency-Key', 'inquiry-pay-expired')
+      .send({ inquiryId: inquiry.body.id })
+      .expect(400);
+
+    expect(response.body.code).toBe('INQUIRY_EXPIRED');
+    expect(await payments.count()).toBe(0);
+    // Service method is still exported for later tickets.
+    expect(typeof paymentService.pay).toBe('function');
+  });
+});
