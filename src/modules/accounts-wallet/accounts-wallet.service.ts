@@ -1,24 +1,31 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
+import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
 import { LedgerBucket, LedgerEntry, LedgerEntryType } from './ledger-entry.entity';
 import { Wallet } from './wallet.entity';
 
-export interface HoldParams {
+interface MoneyMovementParams {
+  actorUserId?: string | null;
+  reason?: string;
+}
+
+export interface HoldParams extends MoneyMovementParams {
   walletId: string;
   amount: string;
   paymentId: string;
   transactionId: string;
 }
 
-export interface ReleaseParams {
+export interface ReleaseParams extends MoneyMovementParams {
   walletId: string;
   amount: string;
   paymentId: string;
+  holdTransactionId: string;
   transactionId: string;
 }
 
-export interface SettleParams {
+export interface SettleParams extends MoneyMovementParams {
   payerWalletId: string;
   billerClearingWalletId: string;
   feeIncomeWalletId: string;
@@ -41,6 +48,8 @@ export class AccountsWalletService {
     private readonly wallets: Repository<Wallet>,
     @InjectRepository(LedgerEntry)
     private readonly ledger: Repository<LedgerEntry>,
+    @Inject(AUDIT_PORT)
+    private readonly audit: AuditPort,
   ) {}
 
   async getBalance(walletId: string): Promise<WalletBalance> {
@@ -66,6 +75,7 @@ export class AccountsWalletService {
 
     await this.dataSource.transaction(async (manager) => {
       await this.lockWalletRow(manager, params.walletId);
+      await this.assertNoDuplicateOperation(manager, params.paymentId, LedgerEntryType.HOLD);
 
       const available = await this.getAvailableBalanceInTx(manager, params.walletId);
       if (compareMoney(available, amount) < 0) {
@@ -92,6 +102,14 @@ export class AccountsWalletService {
           refundId: null,
         },
       ]);
+      await this.audit.record(manager, {
+        actorUserId: params.actorUserId ?? null,
+        action: 'WALLET_HOLD',
+        entityType: 'LedgerEntry',
+        entityId: params.transactionId,
+        reason: params.reason ?? 'hold funds before biller call',
+        details: { walletId: params.walletId, amount, paymentId: params.paymentId },
+      });
     });
   }
 
@@ -100,6 +118,15 @@ export class AccountsWalletService {
 
     await this.dataSource.transaction(async (manager) => {
       await this.lockWalletRow(manager, params.walletId);
+      await this.assertNoDuplicateOperation(manager, params.paymentId, LedgerEntryType.RELEASE);
+      const holdAmount = await this.getPaymentHoldAmountInTx(
+        manager,
+        params.paymentId,
+        params.holdTransactionId,
+      );
+      if (holdAmount === null || compareMoney(holdAmount, amount) !== 0) {
+        throw new BadRequestException('No matching hold for this payment');
+      }
 
       const held = await this.getHeldBalanceInTx(manager, params.walletId);
       if (compareMoney(held, amount) < 0) {
@@ -126,6 +153,14 @@ export class AccountsWalletService {
           refundId: null,
         },
       ]);
+      await this.audit.record(manager, {
+        actorUserId: params.actorUserId ?? null,
+        action: 'WALLET_RELEASE',
+        entityType: 'LedgerEntry',
+        entityId: params.transactionId,
+        reason: params.reason ?? 'release failed-payment hold',
+        details: { walletId: params.walletId, amount, paymentId: params.paymentId },
+      });
     });
   }
 
@@ -137,6 +172,7 @@ export class AccountsWalletService {
     await this.dataSource.transaction(async (manager) => {
       // Lock payer wallet to serialize balance-changing operations.
       await this.lockWalletRow(manager, params.payerWalletId);
+      await this.assertNoDuplicateOperation(manager, params.paymentId, LedgerEntryType.SETTLEMENT);
 
       const held = await this.getHeldBalanceInTx(manager, params.payerWalletId);
       if (compareMoney(held, total) < 0) {
@@ -177,6 +213,21 @@ export class AccountsWalletService {
       }
 
       await this.insertEntries(manager, entries);
+      await this.audit.record(manager, {
+        actorUserId: params.actorUserId ?? null,
+        action: 'WALLET_SETTLE',
+        entityType: 'LedgerEntry',
+        entityId: params.transactionId,
+        reason: params.reason ?? 'settle completed payment',
+        details: {
+          payerWalletId: params.payerWalletId,
+          billerClearingWalletId: params.billerClearingWalletId,
+          feeIncomeWalletId: params.feeIncomeWalletId,
+          amount,
+          fee,
+          paymentId: params.paymentId,
+        },
+      });
     });
   }
 
@@ -207,6 +258,35 @@ export class AccountsWalletService {
     return normalizeMoney(String(rows[0]?.sum ?? '0'));
   }
 
+  private async assertNoDuplicateOperation(
+    manager: EntityManager,
+    paymentId: string,
+    type: LedgerEntryType,
+  ): Promise<void> {
+    const rows = await manager.query(
+      `SELECT 1 FROM ledger_entries WHERE payment_id = $1 AND type = $2 LIMIT 1`,
+      [paymentId, type],
+    );
+    if (rows && rows.length > 0) {
+      throw new BadRequestException('Ledger operation already applied to this payment');
+    }
+  }
+
+  private async getPaymentHoldAmountInTx(
+    manager: EntityManager,
+    paymentId: string,
+    holdTransactionId: string,
+  ): Promise<string | null> {
+    const rows = await manager.query(
+      `SELECT amount FROM ledger_entries
+       WHERE payment_id = $1 AND transaction_id = $2 AND type = $3 AND bucket = $4
+       LIMIT 1`,
+      [paymentId, holdTransactionId, LedgerEntryType.HOLD, LedgerBucket.HELD],
+    );
+    if (!rows || rows.length === 0) return null;
+    return normalizeMoney(String(rows[0].amount));
+  }
+
   private async insertEntries(
     manager: EntityManager,
     entries: Array<Omit<LedgerEntry, 'id' | 'createdAt' | 'wallet'>>,
@@ -231,13 +311,11 @@ function moneyToCents(value: string): bigint {
   if (!/^\d+$/.test(whole) || (fracPart !== '' && !/^\d+$/.test(fracPart))) {
     throw new BadRequestException('Invalid money amount');
   }
-  const frac = (fracPart + '00').slice(0, 2);
-  // Round half-up based on third decimal digit when present.
-  const third = fracPart.length >= 3 ? fracPart[2] : '0';
-  let cents = BigInt(whole) * 100n + BigInt(frac);
-  if (third >= '5') {
-    cents = cents + 1n;
+  if (fracPart.length > 2) {
+    throw new BadRequestException('Money amounts must have at most 2 decimal places');
   }
+  const frac = (fracPart + '00').slice(0, 2);
+  const cents = BigInt(whole) * 100n + BigInt(frac);
   return negative ? -cents : cents;
 }
 
@@ -269,7 +347,7 @@ function assertNonNegativeMoney(value: string): string {
   return normalized;
 }
 
-function negateMoney(value: string): string {
+export function negateMoney(value: string): string {
   return centsToMoney(-moneyToCents(value));
 }
 

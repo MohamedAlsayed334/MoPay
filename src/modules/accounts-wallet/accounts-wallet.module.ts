@@ -7,6 +7,6 @@ import { Wallet } from './wallet.entity';
 @Module({
   imports: [TypeOrmModule.forFeature([Wallet, LedgerEntry])],
   providers: [AccountsWalletService],
-  exports: [AccountsWalletService, TypeOrmModule],
+  exports: [AccountsWalletService],
 })
 export class AccountsWalletModule {}
