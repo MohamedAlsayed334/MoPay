@@ -10,6 +10,9 @@ import { DataSource, EntityManager, Repository } from 'typeorm';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
 import { Payment, PaymentState } from './payment.entity';
 import { PaymentEvent } from './payment-event.entity';
+import { handlerFor, type BillerOutcome } from './payment-states';
+
+export type { BillerOutcome } from './payment-states';
 
 export interface CreatePaymentParams {
   initiatedByUserId: string;
@@ -30,8 +33,6 @@ export interface TransitionParams {
   reason?: string;
   actorUserId?: string | null;
 }
-
-export type BillerOutcome = 'CONFIRMED' | 'REFUSED' | 'TIMEOUT';
 
 export interface ApplyBillerResultParams {
   reference: string;
@@ -61,27 +62,16 @@ export interface PaymentStatusView {
   updatedAt: Date;
 }
 
-/** Exactly the 9 allowed transitions (05-state-payment.puml / US-11). */
-export const ALLOWED_TRANSITIONS: Record<PaymentState, PaymentState[]> = {
-  [PaymentState.Initiated]: [PaymentState.FundsHeld, PaymentState.Rejected],
-  [PaymentState.FundsHeld]: [PaymentState.SentToBiller],
-  [PaymentState.SentToBiller]: [
-    PaymentState.Completed,
-    PaymentState.Failed,
-    PaymentState.Unknown,
-  ],
-  [PaymentState.Completed]: [],
-  [PaymentState.Failed]: [PaymentState.Refunded],
-  [PaymentState.Unknown]: [PaymentState.Completed, PaymentState.Failed],
-  [PaymentState.Rejected]: [],
-  [PaymentState.Refunded]: [],
-};
+/** Kept for callers; derived from the state handlers so the two cannot drift. */
+export const ALLOWED_TRANSITIONS: Record<PaymentState, PaymentState[]> =
+  Object.values(PaymentState).reduce((transitions, state) => {
+    transitions[state] = [...handlerFor(state).allowedTargets()];
+    return transitions;
+  }, {} as Record<PaymentState, PaymentState[]>);
 
-export const TERMINAL_STATES: PaymentState[] = [
-  PaymentState.Completed,
-  PaymentState.Rejected,
-  PaymentState.Refunded,
-];
+export const TERMINAL_STATES: PaymentState[] = Object.values(PaymentState).filter(
+  (state) => handlerFor(state).allowedTargets().length === 0,
+);
 
 function moneyToCents(value: string): bigint {
   const negative = value.startsWith('-');
@@ -170,22 +160,8 @@ export class PaymentProcessingService {
         );
       }
 
-      let target: PaymentState;
-      switch (params.outcome) {
-        case 'CONFIRMED':
-          target = PaymentState.Completed;
-          break;
-        case 'REFUSED':
-          target = PaymentState.Failed;
-          break;
-        case 'TIMEOUT':
-          target = PaymentState.Unknown;
-          break;
-        default:
-          throw new BadRequestException(`Unknown biller outcome: ${params.outcome}`);
-      }
-
-      if (!ALLOWED_TRANSITIONS[payment.state].includes(target)) {
+      const target = handlerFor(payment.state).targetForOutcome(params.outcome);
+      if (!target) {
         return { applied: false, payment };
       }
 
@@ -264,7 +240,7 @@ export class PaymentProcessingService {
     params: { reason?: string; actorUserId?: string | null },
   ): Promise<Payment> {
     const from = payment.state;
-    if (!ALLOWED_TRANSITIONS[from].includes(to)) {
+    if (!handlerFor(from).allowedTargets().includes(to)) {
       throw new BadRequestException(
         `Invalid transition from ${from} to ${to}: transition not allowed`,
       );
