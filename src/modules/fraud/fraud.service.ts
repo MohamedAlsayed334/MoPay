@@ -1,5 +1,6 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { DataSource, EntityManager, IsNull } from 'typeorm';
+import { AccountsWalletService } from '../accounts-wallet/accounts-wallet.service';
 import { UserRole } from '../auth/user-role.enum';
 import { VerificationLevel } from '../auth/verification-level.enum';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
@@ -7,7 +8,7 @@ import { CONFIG_PORT, ConfigPort } from '../platform/config/config.port';
 import { moneyToCents } from '../platform/money/money';
 import { AccountBlock, BlockType } from './account-block.entity';
 import { startOfCairoDay } from './cairo-time';
-import { FRAUD_HISTORY_PORT, FraudHistoryPort } from './fraud-history.port';
+import { FraudHistoryPort } from './fraud-history.port';
 import {
   FraudCheckParams,
   FraudDecision,
@@ -45,10 +46,9 @@ export class FraudService {
     private readonly dataSource: DataSource,
     @Inject(CONFIG_PORT)
     private readonly config: ConfigPort,
-    @Inject(FRAUD_HISTORY_PORT)
-    private readonly history: FraudHistoryPort,
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
+    private readonly wallets: AccountsWalletService,
   ) {
     this.chain = buildFraudChain();
   }
@@ -64,27 +64,29 @@ export class FraudService {
    */
   async evaluatePayment(
     params: FraudCheckParams,
+    history: FraudHistoryPort,
     manager?: EntityManager,
   ): Promise<FraudDecision> {
     const now = new Date();
     if (manager) {
-      return this.evaluateWithManager(manager, params, now);
+      return this.evaluateWithManager(manager, params, history, now);
     }
     return this.dataSource.transaction((tx) =>
-      this.evaluateWithManager(tx, params, now),
+      this.evaluateWithManager(tx, params, history, now),
     );
   }
 
   private async evaluateWithManager(
     manager: EntityManager,
     params: FraudCheckParams,
+    history: FraudHistoryPort,
     now: Date,
   ): Promise<FraudDecision> {
     const limits = await this.resolveLimits(params);
     const activeBlock = await this.findActiveBlock(manager, params.userId, now);
     // D-2: daily totals reset at midnight Africa/Cairo; D-1 counts only
     // in-flight and completed payments (the history port filters states).
-    const usedToday = await this.history.dailyBillTotal(
+    const usedToday = await history.dailyBillTotal(
       params.userId,
       startOfCairoDay(now),
     );
@@ -93,7 +95,7 @@ export class FraudService {
     // payment is excluded from the count.
     const priorAttempts =
       limits.velocityMaxAttempts > 0
-        ? await this.history.countAttemptsSince(
+        ? await history.countAttemptsSince(
             params.userId,
             new Date(now.getTime() - limits.velocityWindowSeconds * 1000),
             params.paymentId,
@@ -169,6 +171,8 @@ export class FraudService {
         `reason must be at most ${MAX_REASON_LENGTH} characters`,
       );
     }
+    // Users are owned by Accounts & Wallet: unknown user -> 404.
+    await this.wallets.getPayerProfile(params.userId);
 
     return this.dataSource.transaction(async (manager) => {
       const now = new Date();
@@ -197,6 +201,7 @@ export class FraudService {
     userId: string,
     actorUserId: string,
   ): Promise<{ userId: string; liftedBlocks: number }> {
+    await this.wallets.getPayerProfile(userId);
     return this.dataSource.transaction(async (manager) => {
       const repo = manager.getRepository(AccountBlock);
       const openBlocks = await repo.find({

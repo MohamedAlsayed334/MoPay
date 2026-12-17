@@ -1,5 +1,3 @@
-export const FRAUD_HISTORY_PORT = Symbol('FRAUD_HISTORY_PORT');
-
 /**
  * Payment history needed by the fraud rules. Fraud Checks owns the rules
  * and block records; Payment Processing owns the payments table, so it

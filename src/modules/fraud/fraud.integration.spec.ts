@@ -395,6 +395,12 @@ describeIfInfra('Fraud checks: limits, velocity and account blocks (integration,
     const billerServiceId = await createElectroCoService();
 
     await request(app.getHttpServer())
+      .post(`/support/accounts/${randomUUID()}/block`)
+      .set('Authorization', `Bearer ${support.token}`)
+      .send({ reason: 'unknown user' })
+      .expect(404);
+
+    await request(app.getHttpServer())
       .post(`/support/accounts/${user.userId}/block`)
       .set('Authorization', `Bearer ${user.token}`)
       .send({ reason: 'customer cannot block' })
@@ -447,5 +453,33 @@ describeIfInfra('Fraud checks: limits, velocity and account blocks (integration,
     const allowedInquiry = await seedInquiry(user.userId, billerServiceId, '350.00');
     const allowed = await pay(user.token, 'fraud-manual-unblocked', allowedInquiry.id).expect(201);
     expect(allowed.body.state).toBe(PaymentState.Completed);
+  });
+
+  it('US-21: a support block also rejects the non-inquiry POST /payments body path with ACCOUNT_BLOCKED', async () => {
+    const user = await registerFundedUser('1000.00');
+    const support = await registerSupport();
+    const billerServiceId = await createElectroCoService();
+
+    await request(app.getHttpServer())
+      .post(`/support/accounts/${user.userId}/block`)
+      .set('Authorization', `Bearer ${support.token}`)
+      .send({ reason: 'blocked for body path test' })
+      .expect(200);
+
+    const response = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${user.token}`)
+      .set('Idempotency-Key', 'fraud-body-blocked')
+      .send({
+        billerServiceId,
+        accountRef: 'METER-001',
+        amount: '350.00',
+        fee: '2.50',
+      })
+      .expect(201);
+
+    expect(response.body.state).toBe(PaymentState.Rejected);
+    expect(response.body.reason).toBe('ACCOUNT_BLOCKED');
+    expect(await ledger.count({ where: { paymentId: response.body.id } })).toBe(0);
   });
 });
