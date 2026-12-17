@@ -3,11 +3,13 @@ import {
   BadRequestException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
+import { centsToMoney, moneyToCents } from '../platform/money/money';
 import { Payment, PaymentState } from './payment.entity';
 import { PaymentEvent } from './payment-event.entity';
 import { handlerFor, type BillerOutcome } from './payment-states';
@@ -73,24 +75,10 @@ export const TERMINAL_STATES: PaymentState[] = Object.values(PaymentState).filte
   (state) => handlerFor(state).allowedTargets().length === 0,
 );
 
-function moneyToCents(value: string): bigint {
-  const negative = value.startsWith('-');
-  const unsigned = negative ? value.slice(1) : value;
-  const [whole, fraction = ''] = unsigned.split('.');
-  const cents = BigInt(whole || '0') * 100n + BigInt((fraction + '00').slice(0, 2));
-  return negative ? -cents : cents;
-}
-
-function centsToMoney(cents: bigint): string {
-  const negative = cents < 0n;
-  const abs = negative ? -cents : cents;
-  const whole = abs / 100n;
-  const fraction = String(abs % 100n).padStart(2, '0');
-  return `${negative ? '-' : ''}${whole}.${fraction}`;
-}
-
 @Injectable()
 export class PaymentProcessingService {
+  private readonly logger = new Logger(PaymentProcessingService.name);
+
   constructor(
     private readonly dataSource: DataSource,
     @InjectRepository(Payment)
@@ -162,6 +150,9 @@ export class PaymentProcessingService {
 
       const target = handlerFor(payment.state).targetForOutcome(params.outcome);
       if (!target) {
+        this.logger.warn(
+          `Ignored duplicate or terminal biller result ${params.outcome} for payment ${params.reference} in state ${payment.state}`,
+        );
         return { applied: false, payment };
       }
 
@@ -246,10 +237,9 @@ export class PaymentProcessingService {
       );
     }
 
+    const reason = params.reason ?? `Payment transition ${from} -> ${to}`;
     payment.state = to;
-    if (params.reason !== undefined) {
-      payment.reason = params.reason;
-    }
+    payment.reason = reason;
     const saved = await manager.save(payment);
 
     await manager.save(
@@ -257,7 +247,7 @@ export class PaymentProcessingService {
         paymentId: payment.id,
         fromState: from,
         toState: to,
-        reason: params.reason ?? null,
+        reason,
       }),
     );
 
@@ -266,7 +256,7 @@ export class PaymentProcessingService {
       action: 'PAYMENT_TRANSITION',
       entityType: 'Payment',
       entityId: payment.id,
-      reason: params.reason ?? `Payment transition ${from} -> ${to}`,
+      reason,
       details: { fromState: from, toState: to, reference: payment.reference },
     });
 

@@ -12,6 +12,13 @@ import { UserRole } from '../auth/user-role.enum';
 import { User } from '../auth/user.entity';
 import { VerificationLevel } from '../auth/verification-level.enum';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
+import {
+  assertNonNegativeMoney,
+  assertPositiveMoney,
+  centsToMoney,
+  moneyToCents,
+  normalizeMoney,
+} from '../platform/money/money';
 import { LedgerBucket, LedgerEntry, LedgerEntryType } from './ledger-entry.entity';
 import { CARD_CLEARING_SYSTEM_CODE, Wallet, WalletKind } from './wallet.entity';
 
@@ -635,50 +642,7 @@ function isUniqueViolation(err: unknown): boolean {
   return /duplicate key|unique/i.test(String((err as Error)?.message ?? err));
 }
 
-function moneyToCents(value: string): bigint {
-  const raw = String(value).trim();
-  const negative = raw.startsWith('-');
-  const abs = negative ? raw.slice(1) : raw;
-  const [wholePart, fracPart = ''] = abs.split('.');
-  const whole = wholePart === '' ? '0' : wholePart;
-  if (!/^\d+$/.test(whole) || (fracPart !== '' && !/^\d+$/.test(fracPart))) {
-    throw new BadRequestException('Invalid money amount');
-  }
-  if (fracPart.length > 2) {
-    throw new BadRequestException('Money amounts must have at most 2 decimal places');
-  }
-  const frac = (fracPart + '00').slice(0, 2);
-  const cents = BigInt(whole) * 100n + BigInt(frac);
-  return negative ? -cents : cents;
-}
-
-function centsToMoney(cents: bigint): string {
-  const negative = cents < 0n;
-  const abs = negative ? -cents : cents;
-  const whole = abs / 100n;
-  const frac = (abs % 100n).toString().padStart(2, '0');
-  return `${negative ? '-' : ''}${whole.toString()}.${frac}`;
-}
-
-export function normalizeMoney(value: string): string {
-  return centsToMoney(moneyToCents(String(value).trim()));
-}
-
-function assertPositiveMoney(value: string): string {
-  const normalized = normalizeMoney(value);
-  if (moneyToCents(normalized) <= 0n) {
-    throw new BadRequestException('Amount must be positive');
-  }
-  return normalized;
-}
-
-function assertNonNegativeMoney(value: string): string {
-  const normalized = normalizeMoney(value);
-  if (moneyToCents(normalized) < 0n) {
-    throw new BadRequestException('Amount must not be negative');
-  }
-  return normalized;
-}
+export { normalizeMoney };
 
 export function negateMoney(value: string): string {
   return centsToMoney(-moneyToCents(value));

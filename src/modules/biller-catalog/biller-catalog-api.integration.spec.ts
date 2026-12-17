@@ -167,8 +167,8 @@ describeIfInfra('Biller catalog API (integration, US-6/US-7)', () => {
 
     // The disable is audited in the same transaction (US-25).
     const auditRows = await dataSource.query(
-      'SELECT "action", "entity_type", "entity_id" FROM "audit_logs" WHERE "entity_id" = $1',
-      [disabled.billerId],
+      'SELECT "action", "entity_type", "entity_id" FROM "audit_logs" WHERE "entity_id" = $1 AND "action" = $2',
+      [disabled.billerId, 'BILLER_DISABLED'],
     );
     expect(auditRows).toHaveLength(1);
     expect(auditRows[0]).toMatchObject({

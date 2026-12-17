@@ -47,9 +47,14 @@ export class FeesService {
       category: params.category,
     };
 
-    const active = (await this.feeRules.find({ where: { active: true } })).filter(
-      (rule) => rule.active,
-    );
+    // Created order (then id) makes the choice deterministic when more than
+    // one active rule matches.
+    const active = (
+      await this.feeRules.find({
+        where: { active: true },
+        order: { createdAt: 'ASC', id: 'ASC' },
+      })
+    ).filter((rule) => rule.active);
 
     // Promotions are checked first so a waived biller never pays the
     // category fee. The strategy decides biller/window applicability.

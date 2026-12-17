@@ -13,11 +13,15 @@ export class PromotionFeeStrategy implements FeeRuleStrategy {
     if (!context.billerServiceId || rule.billerServiceId !== context.billerServiceId) {
       return null;
     }
-    const start = rule.promotionStart ? new Date(rule.promotionStart).getTime() : null;
-    const end = rule.promotionEnd ? new Date(rule.promotionEnd).getTime() : null;
+    // A promotion needs both dates; a half-configured row must not waive the
+    // fee forever.
+    if (!rule.promotionStart || !rule.promotionEnd) {
+      return null;
+    }
+    const start = new Date(rule.promotionStart).getTime();
+    const end = new Date(rule.promotionEnd).getTime();
     const at = context.at.getTime();
-    if (start !== null && at < start) return null;
-    if (end !== null && at > end) return null;
+    if (at < start || at > end) return null;
     return 0n;
   }
 }
