@@ -19,6 +19,7 @@ import {
   moneyToCents,
   normalizeMoney,
 } from '../platform/money/money';
+import { isUuid } from '../platform/validation/uuid';
 import { LedgerBucket, LedgerEntry, LedgerEntryType } from './ledger-entry.entity';
 import { CARD_CLEARING_SYSTEM_CODE, Wallet, WalletKind } from './wallet.entity';
 
@@ -176,6 +177,53 @@ export class AccountsWalletService {
       }
       throw err;
     }
+  }
+
+  /**
+   * US-2: admin upgrades a customer to VERIFIED. Accounts & Wallet
+   * owns the users table (ADR-0003), so the user row change and its
+   * audit row commit in ONE transaction.
+   */
+  async verifyCustomer(
+    userId: string,
+    actorUserId: string | null,
+  ): Promise<{ userId: string; verificationLevel: VerificationLevel }> {
+    if (!isUuid(userId)) {
+      throw new NotFoundException('User not found');
+    }
+    return this.dataSource.transaction(async (manager) => {
+      const userRepo = manager.getRepository(User);
+      const user = await userRepo.findOne({
+        where: { id: userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!user) {
+        throw new NotFoundException('User not found');
+      }
+      if (user.role !== UserRole.CUSTOMER) {
+        throw new BadRequestException('Only customers can be verified');
+      }
+      if (user.verificationLevel === VerificationLevel.VERIFIED) {
+        return { userId: user.id, verificationLevel: user.verificationLevel };
+      }
+
+      const previousVerificationLevel = user.verificationLevel;
+      user.verificationLevel = VerificationLevel.VERIFIED;
+      await userRepo.save(user);
+      await this.audit.record(manager, {
+        actorUserId,
+        action: 'USER_VERIFIED',
+        entityType: 'User',
+        entityId: user.id,
+        reason: 'admin upgraded customer to VERIFIED (US-2)',
+        details: {
+          phone: user.phone,
+          previousVerificationLevel,
+          verificationLevel: VerificationLevel.VERIFIED,
+        },
+      });
+      return { userId: user.id, verificationLevel: user.verificationLevel };
+    });
   }
 
   /**

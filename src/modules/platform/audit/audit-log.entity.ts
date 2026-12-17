@@ -20,7 +20,7 @@ export class AuditLog {
   @Column({ name: 'entity_type', type: 'varchar', length: 40 })
   entityType!: string;
 
-  @Column({ name: 'entity_id', type: 'uuid' })
+  @Column({ name: 'entity_id', type: 'varchar', length: 120 })
   entityId!: string;
 
   @Column({ type: 'varchar', length: 200 })
