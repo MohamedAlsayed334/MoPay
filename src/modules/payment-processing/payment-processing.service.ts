@@ -20,6 +20,7 @@ import {
   centsToMoney,
   moneyToCents,
 } from '../platform/money/money';
+import { UUID_PATTERN } from '../platform/validation/uuid';
 import { Payment, PaymentState } from './payment.entity';
 import { PaymentEvent } from './payment-event.entity';
 import { handlerFor, type BillerOutcome } from './payment-states';
@@ -103,9 +104,6 @@ export const ALLOWED_TRANSITIONS: Record<PaymentState, PaymentState[]> =
 export const TERMINAL_STATES: PaymentState[] = Object.values(PaymentState).filter(
   (state) => handlerFor(state).allowedTargets().length === 0,
 );
-
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function hashPayRequest(body: {
   billerServiceId: string;
