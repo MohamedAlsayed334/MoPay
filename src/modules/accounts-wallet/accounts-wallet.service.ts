@@ -63,6 +63,8 @@ export interface SettleParams extends MoneyMovementParams {
   fee: string;
   paymentId: string;
   transactionId: string;
+  /** Join the caller's transaction instead of opening a new one. */
+  entityManager?: EntityManager;
 }
 
 export interface WalletBalance {
@@ -248,6 +250,15 @@ export class AccountsWalletService {
       throw new NotFoundException('Wallet not found');
     }
     return wallet;
+  }
+
+  /** Seeded system wallet id (FEE_INCOME, BILLER_CLEARING, CARD_CLEARING). */
+  async getSystemWalletId(systemCode: string): Promise<string> {
+    const wallet = await this.wallets.findOne({ where: { systemCode } });
+    if (!wallet) {
+      throw new NotFoundException(`System wallet ${systemCode} not found`);
+    }
+    return wallet.id;
   }
 
   /**
@@ -563,69 +574,75 @@ export class AccountsWalletService {
   }
 
   async settle(params: SettleParams): Promise<void> {
+    if (params.entityManager) {
+      await this.applySettle(params.entityManager, params);
+      return;
+    }
+    await this.dataSource.transaction((manager) => this.applySettle(manager, params));
+  }
+
+  private async applySettle(manager: EntityManager, params: SettleParams): Promise<void> {
     const amount = assertPositiveMoney(params.amount);
     const fee = assertNonNegativeMoney(params.fee);
     const total = addMoney(amount, fee);
 
-    await this.dataSource.transaction(async (manager) => {
-      // Lock payer wallet to serialize balance-changing operations.
-      await this.lockWalletRow(manager, params.payerWalletId);
-      await this.assertNoDuplicateOperation(manager, params.paymentId, LedgerEntryType.SETTLEMENT);
+    // Lock payer wallet to serialize balance-changing operations.
+    await this.lockWalletRow(manager, params.payerWalletId);
+    await this.assertNoDuplicateOperation(manager, params.paymentId, LedgerEntryType.SETTLEMENT);
 
-      const held = await this.getHeldBalanceInTx(manager, params.payerWalletId);
-      if (compareMoney(held, total) < 0) {
-        throw new BadRequestException('Insufficient held funds');
-      }
+    const held = await this.getHeldBalanceInTx(manager, params.payerWalletId);
+    if (compareMoney(held, total) < 0) {
+      throw new BadRequestException('Insufficient held funds');
+    }
 
-      const entries: Array<Omit<LedgerEntry, 'id' | 'createdAt' | 'wallet'>> = [
-        {
-          transactionId: params.transactionId,
-          walletId: params.payerWalletId,
-          bucket: LedgerBucket.HELD,
-          amount: negateMoney(total),
-          type: LedgerEntryType.SETTLEMENT,
-          paymentId: params.paymentId,
-          refundId: null,
-        },
-        {
-          transactionId: params.transactionId,
-          walletId: params.billerClearingWalletId,
-          bucket: LedgerBucket.AVAILABLE,
-          amount: amount,
-          type: LedgerEntryType.SETTLEMENT,
-          paymentId: params.paymentId,
-          refundId: null,
-        },
-      ];
+    const entries: Array<Omit<LedgerEntry, 'id' | 'createdAt' | 'wallet'>> = [
+      {
+        transactionId: params.transactionId,
+        walletId: params.payerWalletId,
+        bucket: LedgerBucket.HELD,
+        amount: negateMoney(total),
+        type: LedgerEntryType.SETTLEMENT,
+        paymentId: params.paymentId,
+        refundId: null,
+      },
+      {
+        transactionId: params.transactionId,
+        walletId: params.billerClearingWalletId,
+        bucket: LedgerBucket.AVAILABLE,
+        amount: amount,
+        type: LedgerEntryType.SETTLEMENT,
+        paymentId: params.paymentId,
+        refundId: null,
+      },
+    ];
 
-      if (compareMoney(fee, '0.00') > 0) {
-        entries.push({
-          transactionId: params.transactionId,
-          walletId: params.feeIncomeWalletId,
-          bucket: LedgerBucket.AVAILABLE,
-          amount: fee,
-          type: LedgerEntryType.SETTLEMENT,
-          paymentId: params.paymentId,
-          refundId: null,
-        });
-      }
-
-      await this.insertEntries(manager, entries);
-      await this.audit.record(manager, {
-        actorUserId: params.actorUserId ?? null,
-        action: 'WALLET_SETTLE',
-        entityType: 'LedgerEntry',
-        entityId: params.transactionId,
-        reason: params.reason ?? 'settle completed payment',
-        details: {
-          payerWalletId: params.payerWalletId,
-          billerClearingWalletId: params.billerClearingWalletId,
-          feeIncomeWalletId: params.feeIncomeWalletId,
-          amount,
-          fee,
-          paymentId: params.paymentId,
-        },
+    if (compareMoney(fee, '0.00') > 0) {
+      entries.push({
+        transactionId: params.transactionId,
+        walletId: params.feeIncomeWalletId,
+        bucket: LedgerBucket.AVAILABLE,
+        amount: fee,
+        type: LedgerEntryType.SETTLEMENT,
+        paymentId: params.paymentId,
+        refundId: null,
       });
+    }
+
+    await this.insertEntries(manager, entries);
+    await this.audit.record(manager, {
+      actorUserId: params.actorUserId ?? null,
+      action: 'WALLET_SETTLE',
+      entityType: 'LedgerEntry',
+      entityId: params.transactionId,
+      reason: params.reason ?? 'settle completed payment',
+      details: {
+        payerWalletId: params.payerWalletId,
+        billerClearingWalletId: params.billerClearingWalletId,
+        feeIncomeWalletId: params.feeIncomeWalletId,
+        amount,
+        fee,
+        paymentId: params.paymentId,
+      },
     });
   }
 
