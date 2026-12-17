@@ -15,6 +15,7 @@ import { PlatformConfigModule } from './modules/platform/config/platform-config.
 import { DatabaseModule } from './modules/platform/database/database.module';
 import { RedisModule } from './modules/platform/redis/redis.module';
 import { ReconciliationModule } from './modules/reconciliation/reconciliation.module';
+import { SupportModule } from './modules/support/support.module';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { ReconciliationModule } from './modules/reconciliation/reconciliation.mo
     FraudModule,
     NotificationsModule,
     ReconciliationModule,
+    SupportModule,
   ],
 })
 export class AppModule {}

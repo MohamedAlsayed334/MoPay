@@ -13,6 +13,12 @@ import {
   CONFIG_WRITE_PORT,
   ConfigWritePort,
 } from '../platform/config/config-write.port';
+import { moneyToCents } from '../platform/money/money';
+
+const MONEY_CONFIG_KEYS = new Set([
+  'daily_limit_basic',
+  'daily_limit_verified',
+]);
 
 export interface DailyTotalsReport {
   date: string;
@@ -57,6 +63,9 @@ export class AdminService {
     const value = rawValue.trim();
     if (value.length > 200) {
       throw new BadRequestException('value must be at most 200 characters');
+    }
+    if (MONEY_CONFIG_KEYS.has(key) && moneyToCents(value) <= 0n) {
+      throw new BadRequestException('value must be a positive amount');
     }
 
     return this.dataSource.transaction(async (manager) => {
