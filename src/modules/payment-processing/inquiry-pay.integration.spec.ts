@@ -1,6 +1,7 @@
-import { createRequire } from 'node:module';
 import { AddressInfo } from 'node:net';
 import { Server } from 'node:http';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { INestApplication } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -28,10 +29,10 @@ import { PaymentEvent } from './payment-event.entity';
 import { PaymentProcessingModule } from './payment-processing.module';
 import { PaymentProcessingService } from './payment-processing.service';
 
-const nodeRequire = createRequire(__filename);
-const { createMockServer } = nodeRequire('../../../mocks/server.js') as {
-  createMockServer: () => Server;
-};
+const importNative = new Function(
+  'specifier',
+  'return import(specifier)',
+) as (specifier: string) => Promise<{ createMockServer: () => Server }>;
 
 const describeIfInfra = process.env.DATABASE_URL ? describe : describe.skip;
 
@@ -57,6 +58,10 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
   const previousBaseUrl = process.env.ELECTROCO_BASE_URL;
 
   beforeAll(async () => {
+    const mockUrl = pathToFileURL(
+      path.resolve(__dirname, '../../../mocks/server.js'),
+    ).href;
+    const { createMockServer } = await importNative(mockUrl);
     mockServer = createMockServer();
     await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
     const address = mockServer.address() as AddressInfo;

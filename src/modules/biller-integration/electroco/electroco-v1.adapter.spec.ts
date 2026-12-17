@@ -1,6 +1,7 @@
-import { createRequire } from 'node:module';
 import { AddressInfo } from 'node:net';
 import { Server } from 'node:http';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { ElectroCoV1Adapter } from './electroco-v1.adapter';
 import {
   BillerUnavailableError,
@@ -8,16 +9,20 @@ import {
 } from '../biller-gateway';
 import { BillerGatewayFactory } from '../biller-gateway.factory';
 
-const nodeRequire = createRequire(__filename);
-const { createMockServer } = nodeRequire('../../../../mocks/server.js') as {
-  createMockServer: () => Server;
-};
+const importNative = new Function(
+  'specifier',
+  'return import(specifier)',
+) as (specifier: string) => Promise<{ createMockServer: () => Server }>;
 
 describe('ElectroCo v1 adapter + factory (issue #20, US-8/US-9)', () => {
   let server: Server;
   let baseUrl: string;
 
   beforeAll(async () => {
+    const mockUrl = pathToFileURL(
+      path.resolve(__dirname, '../../../../mocks/server.js'),
+    ).href;
+    const { createMockServer } = await importNative(mockUrl);
     server = createMockServer();
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address() as AddressInfo;
