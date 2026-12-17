@@ -9,7 +9,6 @@ import { AccountsWalletModule } from '../accounts-wallet/accounts-wallet.module'
 import { AccountsWalletService } from '../accounts-wallet/accounts-wallet.service';
 import { LedgerEntry } from '../accounts-wallet/ledger-entry.entity';
 import { AuthModule } from '../auth/auth.module';
-import { AuditLog } from '../platform/audit/audit-log.entity';
 import { AuditModule } from '../platform/audit/audit.module';
 import { DatabaseModule } from '../platform/database/database.module';
 import { Payment, PaymentState } from './payment.entity';
@@ -28,7 +27,6 @@ describeIfInfra('Concurrent wallet holds (integration, T12/US-31/HC4)', () => {
   let payments: Repository<Payment>;
   let events: Repository<PaymentEvent>;
   let ledger: Repository<LedgerEntry>;
-  let audits: Repository<AuditLog>;
   let dataSource: DataSource;
   let paymentService: PaymentProcessingService;
   let walletService: AccountsWalletService;
@@ -50,7 +48,6 @@ describeIfInfra('Concurrent wallet holds (integration, T12/US-31/HC4)', () => {
     payments = app.get(getRepositoryToken(Payment));
     events = app.get(getRepositoryToken(PaymentEvent));
     ledger = app.get(getRepositoryToken(LedgerEntry));
-    audits = app.get(getRepositoryToken(AuditLog));
     dataSource = app.get(DataSource);
     paymentService = app.get(PaymentProcessingService);
     walletService = app.get(AccountsWalletService);
