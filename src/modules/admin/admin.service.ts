@@ -18,6 +18,9 @@ import { moneyToCents } from '../platform/money/money';
 const MONEY_CONFIG_KEYS = new Set([
   'daily_limit_basic',
   'daily_limit_verified',
+  'daily_limit_agent',
+  'min_amount',
+  'max_amount',
 ]);
 
 export interface DailyTotalsReport {
