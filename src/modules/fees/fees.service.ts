@@ -7,10 +7,10 @@ import {
   centsToMoney,
   divRoundHalfUp,
   moneyToCents,
-  normalizeMoney,
-  percentOfCents,
 } from './fee-money';
 import { FeeRule, FeeRuleType } from './fee-rule.entity';
+import { FeeContext } from './strategies/fee-rule.strategy';
+import { createFeeRuleStrategyRegistry } from './strategies/fee-strategy-registry';
 
 export interface CalculateFeeParams {
   category?: string;
@@ -21,6 +21,8 @@ export interface CalculateFeeParams {
 
 @Injectable()
 export class FeesService {
+  private readonly strategies = createFeeRuleStrategyRegistry();
+
   constructor(
     @InjectRepository(FeeRule)
     private readonly feeRules: Repository<FeeRule>,
@@ -37,21 +39,26 @@ export class FeesService {
    */
   async calculateFee(params: CalculateFeeParams): Promise<string> {
     const amount = assertPositiveMoney(params.amount);
-    const amountCents = moneyToCents(amount);
     const at = params.at ?? new Date();
+    const context: FeeContext = {
+      amountCents: moneyToCents(amount),
+      at,
+      billerServiceId: params.billerServiceId,
+      category: params.category,
+    };
 
-    const rules = await this.feeRules.find({ where: { active: true } });
-    const active = rules.filter((rule) => rule.active);
+    const active = (await this.feeRules.find({ where: { active: true } })).filter(
+      (rule) => rule.active,
+    );
 
+    // Promotions are checked first so a waived biller never pays the
+    // category fee. The strategy decides biller/window applicability.
     if (params.billerServiceId) {
-      const promotion = active.find(
-        (rule) =>
-          rule.ruleType === FeeRuleType.PROMOTION &&
-          rule.billerServiceId === params.billerServiceId &&
-          this.isWithinPromotionWindow(rule, at),
-      );
-      if (promotion) {
-        return '0.00';
+      const promotionStrategy = this.strategies.get(FeeRuleType.PROMOTION);
+      for (const rule of active) {
+        if (rule.ruleType !== FeeRuleType.PROMOTION) continue;
+        const fee = promotionStrategy.calculate(rule, context);
+        if (fee !== null) return centsToMoney(fee);
       }
     }
 
@@ -78,55 +85,16 @@ export class FeesService {
       throw new NotFoundException(`No active fee rule found for ${what}`);
     }
 
-    switch (rule.ruleType) {
-      case FeeRuleType.FIXED: {
-        if (rule.fixedFee === null) {
-          throw new BadRequestException(`Fee rule ${rule.id} is missing fixed_fee`);
-        }
-        return normalizeMoney(rule.fixedFee);
-      }
-      case FeeRuleType.PERCENT: {
-        if (rule.percent === null) {
-          throw new BadRequestException(`Fee rule ${rule.id} is missing percent`);
-        }
-        const computed = percentOfCents(amountCents, rule.percent);
-        const minimum = rule.minFee === null ? 0n : moneyToCents(rule.minFee);
-        return centsToMoney(computed > minimum ? computed : minimum);
-      }
-      case FeeRuleType.TIERED: {
-        if (
-          rule.tierThreshold === null ||
-          rule.tierFeeBelow === null ||
-          rule.tierFeeAbove === null
-        ) {
-          throw new BadRequestException(`Fee rule ${rule.id} is missing tier fields`);
-        }
-        const thresholdCents = moneyToCents(rule.tierThreshold);
-        return normalizeMoney(
-          amountCents <= thresholdCents ? rule.tierFeeBelow : rule.tierFeeAbove,
-        );
-      }
-      case FeeRuleType.PROMOTION:
-        // Promotions are resolved above before falling through; reaching
-        // here means the window check already decided not to apply.
-        return '0.00';
-      default:
-        throw new BadRequestException(`Unsupported fee rule type "${String(rule.ruleType)}"`);
+    const fee = this.strategies.get(rule.ruleType).calculate(rule, context);
+    if (fee === null) {
+      throw new BadRequestException(`Fee rule ${rule.id} does not apply to this request`);
     }
+    return centsToMoney(fee);
   }
 
   /** Agent commission: 40% of the fee actually charged, half-up 2dp (D-7, D-15). */
   calculateCommission(fee: string): string {
     const feeCents = moneyToCents(assertNonNegativeMoney(fee));
     return centsToMoney(divRoundHalfUp(feeCents * 40n, 100n));
-  }
-
-  private isWithinPromotionWindow(rule: FeeRule, at: Date): boolean {
-    const start = rule.promotionStart ? new Date(rule.promotionStart).getTime() : null;
-    const end = rule.promotionEnd ? new Date(rule.promotionEnd).getTime() : null;
-    const atMs = at.getTime();
-    if (start !== null && atMs < start) return false;
-    if (end !== null && atMs > end) return false;
-    return true;
   }
 }
