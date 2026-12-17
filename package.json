@@ -61,10 +61,7 @@
     "collectCoverageFrom": [
       "modules/**/*.service.ts",
       "modules/**/payment-states.ts",
-      "modules/fees/strategies/fixed-fee.strategy.ts",
-      "modules/fees/strategies/percent-fee.strategy.ts",
-      "modules/fees/strategies/tiered-fee.strategy.ts",
-      "modules/fees/strategies/promotion-fee.strategy.ts",
+      "modules/fees/strategies/*.strategy.ts",
       "modules/fees/strategies/fee-strategy-registry.ts",
       "modules/platform/money/money.ts",
       "modules/auth/password.ts"
