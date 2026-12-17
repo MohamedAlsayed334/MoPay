@@ -24,6 +24,8 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+      - name: Build app image
+        run: docker build --build-arg NODE_IMAGE=public.ecr.aws/docker/library/node:24-alpine -t mopay:ci .
       # Pull the db/redis images first (the app image is built, not pulled),
       # retrying with backoff: registry pulls can still transiently fail.
       - name: Pull service images with retry
@@ -56,7 +58,15 @@ jobs:
         run: |
           curl -sf http://localhost:3000/api-json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(!d.openapi || !d.paths || !d.paths['/health']) { console.error('OpenAPI missing /health'); process.exit(1); } console.log('OpenAPI OK', d.openapi);"
       - run: docker compose config -q
-      - run: npm test -- --watch=false --runInBand
+      - name: Run tests with coverage (fails below 70% domain line coverage)
+        run: npm run test:cov
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage/
+          if-no-files-found: ignore
       - name: Show logs on failure
         if: failure()
         run: docker compose logs
