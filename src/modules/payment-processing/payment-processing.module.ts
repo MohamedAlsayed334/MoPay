@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { AccountsWalletModule } from '../accounts-wallet/accounts-wallet.module';
 import { AuthModule } from '../auth/auth.module';
 import { AuditModule } from '../platform/audit/audit.module';
 import { Payment } from './payment.entity';
@@ -14,6 +15,8 @@ import { PaymentProcessingService } from './payment-processing.service';
     AuditModule,
     // JwtAuthGuard for the payments controller.
     AuthModule,
+    // Resolves the requester's wallet as the payer wallet for pay.
+    AccountsWalletModule,
     TypeOrmModule.forFeature([Payment, PaymentEvent]),
   ],
   controllers: [PaymentProcessingController],

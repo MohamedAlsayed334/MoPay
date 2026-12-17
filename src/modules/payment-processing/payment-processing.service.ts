@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   Logger,
@@ -8,8 +9,14 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
+import { AccountsWalletService } from '../accounts-wallet/accounts-wallet.service';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
-import { centsToMoney, moneyToCents } from '../platform/money/money';
+import {
+  assertNonNegativeMoney,
+  assertPositiveMoney,
+  centsToMoney,
+  moneyToCents,
+} from '../platform/money/money';
 import { Payment, PaymentState } from './payment.entity';
 import { PaymentEvent } from './payment-event.entity';
 import { handlerFor, type BillerOutcome } from './payment-states';
@@ -28,6 +35,25 @@ export interface CreatePaymentParams {
   idempotencyKey?: string | null;
   requestHash?: string | null;
   reason?: string | null;
+}
+
+export interface PayParams {
+  billerServiceId?: string;
+  accountRef?: string;
+  amount?: string;
+  fee?: string;
+}
+
+/** Same requester, same key, different body (D-14, US-10). */
+export class IdempotencyKeyReusedError extends ConflictException {
+  readonly code = 'IDEMPOTENCY_KEY_REUSED';
+
+  constructor(
+    message = 'Idempotency key was already used with a different request body',
+  ) {
+    super({ code: 'IDEMPOTENCY_KEY_REUSED', message });
+    this.name = 'IdempotencyKeyReusedError';
+  }
 }
 
 export interface TransitionParams {
@@ -75,6 +101,31 @@ export const TERMINAL_STATES: PaymentState[] = Object.values(PaymentState).filte
   (state) => handlerFor(state).allowedTargets().length === 0,
 );
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function hashPayRequest(body: {
+  billerServiceId: string;
+  accountRef: string;
+  amount: string;
+  fee: string;
+}): string {
+  const canonical = JSON.stringify([
+    body.billerServiceId,
+    body.accountRef,
+    body.amount,
+    body.fee,
+  ]);
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') return true;
+  const driverError = (err as { driverError?: { code?: string } })?.driverError;
+  return driverError?.code === '23505';
+}
+
 @Injectable()
 export class PaymentProcessingService {
   private readonly logger = new Logger(PaymentProcessingService.name);
@@ -83,9 +134,114 @@ export class PaymentProcessingService {
     private readonly dataSource: DataSource,
     @InjectRepository(Payment)
     private readonly payments: Repository<Payment>,
+    private readonly wallets: AccountsWalletService,
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
   ) {}
+
+  /**
+   * US-10/HC1 pay command. The idempotency key is scoped to the requester
+   * (D-14): a replay with the same body returns the stored result without
+   * creating another payment, a different body is 409
+   * IDEMPOTENCY_KEY_REUSED, and the UNIQUE constraint settles races.
+   */
+  async pay(
+    requesterUserId: string,
+    params: PayParams,
+    idempotencyKey: string | undefined,
+  ): Promise<PaymentStatusView> {
+    const key = String(idempotencyKey ?? '').trim();
+    if (!key) {
+      throw new BadRequestException('Idempotency-Key header is required');
+    }
+    if (key.length > 128) {
+      throw new BadRequestException(
+        'Idempotency-Key header must be at most 128 characters',
+      );
+    }
+
+    const billerServiceId = String(params?.billerServiceId ?? '').trim();
+    if (!UUID_PATTERN.test(billerServiceId)) {
+      throw new BadRequestException('billerServiceId must be a UUID');
+    }
+    const accountRef = String(params?.accountRef ?? '').trim();
+    if (!accountRef || accountRef.length > 255) {
+      throw new BadRequestException(
+        'accountRef is required and must be at most 255 characters',
+      );
+    }
+    const amount = assertPositiveMoney(String(params?.amount ?? ''));
+    const fee = assertNonNegativeMoney(String(params?.fee ?? ''));
+    const total = centsToMoney(moneyToCents(amount) + moneyToCents(fee));
+    const requestHash = hashPayRequest({
+      billerServiceId,
+      accountRef,
+      amount,
+      fee,
+    });
+
+    const existing = await this.findByIdempotencyKey(requesterUserId, key);
+    if (existing) {
+      return this.replayOrConflict(existing, requestHash);
+    }
+
+    const wallet = await this.wallets.getWalletByOwner(requesterUserId);
+
+    try {
+      const created = await this.dataSource.transaction(async (manager) => {
+        const repo = manager.getRepository(Payment);
+        const payment = await repo.save(
+          repo.create({
+            reference: `PAY-${randomUUID()}`,
+            initiatedByUserId: requesterUserId,
+            payerWalletId: wallet.id,
+            billerServiceId,
+            accountRef,
+            amount,
+            fee,
+            total,
+            state: PaymentState.Initiated,
+            reason: null,
+            idempotencyKey: key,
+            requestHash,
+          }),
+        );
+        await this.audit.record(manager, {
+          actorUserId: requesterUserId,
+          action: 'PAYMENT_CREATED',
+          entityType: 'Payment',
+          entityId: payment.id,
+          reason: 'pay request accepted',
+          details: {
+            reference: payment.reference,
+            billerServiceId,
+            accountRef,
+            amount,
+            fee,
+            total,
+          },
+        });
+        return payment;
+      });
+      return this.toPaymentStatusView(created);
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err;
+      // The UNIQUE(initiated_by_user_id, idempotency_key) constraint lost
+      // a race with an identical/key-sharing request; replay its result.
+      const winner = await this.findByIdempotencyKey(requesterUserId, key);
+      if (!winner) throw err;
+      return this.replayOrConflict(winner, requestHash);
+    }
+  }
+
+  private findByIdempotencyKey(
+    requesterUserId: string,
+    idempotencyKey: string,
+  ): Promise<Payment | null> {
+    return this.payments.findOne({
+      where: { initiatedByUserId: requesterUserId, idempotencyKey },
+    });
+  }
 
   /** Creates an Initiated payment row (minimal, for this and later tickets). */
   async createPayment(params: CreatePaymentParams): Promise<Payment> {
@@ -177,7 +333,20 @@ export class PaymentProcessingService {
     if (!payment || payment.initiatedByUserId !== requesterUserId) {
       throw new NotFoundException('Payment not found');
     }
+    return this.toPaymentStatusView(payment);
+  }
 
+  private replayOrConflict(
+    payment: Payment,
+    requestHash: string,
+  ): PaymentStatusView {
+    if (payment.requestHash !== requestHash) {
+      throw new IdempotencyKeyReusedError();
+    }
+    return this.toPaymentStatusView(payment);
+  }
+
+  private toPaymentStatusView(payment: Payment): PaymentStatusView {
     if (payment.state === PaymentState.Unknown) {
       return {
         ...this.toStatusView(payment),
