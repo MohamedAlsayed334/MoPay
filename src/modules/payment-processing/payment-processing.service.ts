@@ -13,6 +13,8 @@ import {
   AccountsWalletService,
   InsufficientFundsError,
 } from '../accounts-wallet/accounts-wallet.service';
+import { BillerCatalogService } from '../biller-catalog/biller-catalog.service';
+import { BillerGatewayFactory } from '../biller-integration/biller-gateway.factory';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
 import {
   assertNonNegativeMoney,
@@ -22,6 +24,7 @@ import {
 } from '../platform/money/money';
 import { Payment, PaymentState } from './payment.entity';
 import { PaymentEvent } from './payment-event.entity';
+import { Inquiry } from './inquiry.entity';
 import { handlerFor, type BillerOutcome } from './payment-states';
 
 export type { BillerOutcome } from './payment-states';
@@ -41,6 +44,7 @@ export interface CreatePaymentParams {
 }
 
 export interface PayParams {
+  inquiryId?: string;
   billerServiceId?: string;
   accountRef?: string;
   amount?: string;
@@ -137,7 +141,11 @@ export class PaymentProcessingService {
     private readonly dataSource: DataSource,
     @InjectRepository(Payment)
     private readonly payments: Repository<Payment>,
+    @InjectRepository(Inquiry)
+    private readonly inquiries: Repository<Inquiry>,
     private readonly wallets: AccountsWalletService,
+    private readonly billerCatalog: BillerCatalogService,
+    private readonly gateways: BillerGatewayFactory,
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
   ) {}
@@ -160,6 +168,14 @@ export class PaymentProcessingService {
     if (key.length > 128) {
       throw new BadRequestException(
         'Idempotency-Key header must be at most 128 characters',
+      );
+    }
+
+    if (params?.inquiryId !== undefined) {
+      return this.payFromInquiry(
+        requesterUserId,
+        String(params.inquiryId ?? '').trim(),
+        key,
       );
     }
 
@@ -276,6 +292,179 @@ export class PaymentProcessingService {
         reason: 'wallet funds held',
         actorUserId: payment.initiatedByUserId,
       });
+    });
+  }
+
+  /**
+   * US-9/D-6 happy-path pay from an inquiry snapshot: creates the payment
+   * Initiated, holds funds, sends it to the biller, and on confirmation
+   * completes it and settles amount + fee from the payer's held funds.
+   */
+  private async payFromInquiry(
+    requesterUserId: string,
+    inquiryId: string,
+    key: string,
+  ): Promise<PaymentStatusView> {
+    if (!UUID_PATTERN.test(inquiryId)) {
+      throw new BadRequestException('inquiryId must be a UUID');
+    }
+    const requestHash = createHash('sha256')
+      .update(JSON.stringify(['inquiry', inquiryId]))
+      .digest('hex');
+
+    const existing = await this.findByIdempotencyKey(requesterUserId, key);
+    if (existing) {
+      return this.replayOrConflict(existing, requestHash);
+    }
+
+    const inquiry = await this.inquiries.findOne({
+      where: { id: inquiryId },
+    });
+    if (!inquiry || inquiry.requesterUserId !== requesterUserId) {
+      throw new NotFoundException('Inquiry not found');
+    }
+    if (inquiry.paymentId) {
+      throw new ConflictException({
+        code: 'INQUIRY_ALREADY_USED',
+        message: 'Inquiry was already used for a payment',
+      });
+    }
+    if (inquiry.expiresAt.getTime() <= Date.now()) {
+      throw new BadRequestException({
+        code: 'INQUIRY_EXPIRED',
+        message: 'Inquiry has expired; please inquire again',
+      });
+    }
+
+    const wallet = await this.wallets.getWalletByOwner(requesterUserId);
+
+    let created: Payment;
+    try {
+      created = await this.dataSource.transaction(async (manager) => {
+        const repo = manager.getRepository(Payment);
+        const inquiryRepo = manager.getRepository(Inquiry);
+        const lockedInquiry = await inquiryRepo.findOne({
+          where: { id: inquiryId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!lockedInquiry || lockedInquiry.paymentId) {
+          throw new ConflictException({
+            code: 'INQUIRY_ALREADY_USED',
+            message: 'Inquiry was already used for a payment',
+          });
+        }
+        const payment = await repo.save(
+          repo.create({
+            reference: `PAY-${randomUUID()}`,
+            initiatedByUserId: requesterUserId,
+            payerWalletId: wallet.id,
+            billerServiceId: lockedInquiry.billerServiceId,
+            accountRef: lockedInquiry.accountRef,
+            amount: lockedInquiry.amount,
+            fee: lockedInquiry.fee,
+            total: lockedInquiry.total,
+            state: PaymentState.Initiated,
+            reason: null,
+            idempotencyKey: key,
+            requestHash,
+          }),
+        );
+        lockedInquiry.paymentId = payment.id;
+        await inquiryRepo.save(lockedInquiry);
+        await this.audit.record(manager, {
+          actorUserId: requesterUserId,
+          action: 'PAYMENT_CREATED',
+          entityType: 'Payment',
+          entityId: payment.id,
+          reason: 'pay request accepted from inquiry snapshot',
+          details: {
+            reference: payment.reference,
+            inquiryId,
+            billerServiceId: payment.billerServiceId,
+            accountRef: payment.accountRef,
+            amount: payment.amount,
+            fee: payment.fee,
+            total: payment.total,
+          },
+        });
+        return payment;
+      });
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err;
+      const winner = await this.findByIdempotencyKey(requesterUserId, key);
+      if (!winner) throw err;
+      return this.replayOrConflict(winner, requestHash);
+    }
+
+    const held = await this.holdForPayment(created.id);
+    if (held.state !== PaymentState.FundsHeld) {
+      return this.toPaymentStatusView(held);
+    }
+
+    const sent = await this.transition(created.id, {
+      to: PaymentState.SentToBiller,
+      reason: 'sent to biller',
+      actorUserId: requesterUserId,
+    });
+
+    const { biller } = await this.billerCatalog.getServiceContext(
+      sent.billerServiceId,
+    );
+    const gateway = this.gateways.forBiller(biller.code);
+    const result = await gateway.pay({
+      reference: sent.reference,
+      accountRef: sent.accountRef,
+      amount: sent.amount,
+    });
+
+    if (result.outcome === 'CONFIRMED') {
+      const applied = await this.applyBillerResult({
+        reference: sent.reference,
+        outcome: 'CONFIRMED',
+        reason: 'biller confirmed payment',
+        actorUserId: requesterUserId,
+      });
+      if (applied.applied) {
+        await this.settleCompletedPayment(applied.payment);
+      }
+      return this.toPaymentStatusView(applied.payment);
+    }
+
+    if (result.outcome === 'REFUSED') {
+      const applied = await this.applyBillerResult({
+        reference: sent.reference,
+        outcome: 'REFUSED',
+        reason: result.reason,
+        actorUserId: requesterUserId,
+      });
+      return this.toPaymentStatusView(applied.payment);
+    }
+
+    const applied = await this.applyBillerResult({
+      reference: sent.reference,
+      outcome: 'TIMEOUT',
+      reason: 'biller did not answer in time',
+      actorUserId: requesterUserId,
+    });
+    return this.toPaymentStatusView(applied.payment);
+  }
+
+  /** US-9: convert the held total into final charges (amount + fee). */
+  private async settleCompletedPayment(payment: Payment): Promise<void> {
+    const billerClearingWalletId =
+      await this.wallets.getSystemWalletId('BILLER_CLEARING');
+    const feeIncomeWalletId =
+      await this.wallets.getSystemWalletId('FEE_INCOME');
+    await this.wallets.settle({
+      payerWalletId: payment.payerWalletId,
+      billerClearingWalletId,
+      feeIncomeWalletId,
+      amount: payment.amount,
+      fee: payment.fee,
+      paymentId: payment.id,
+      transactionId: randomUUID(),
+      actorUserId: payment.initiatedByUserId,
+      reason: 'settle completed payment',
     });
   }
 

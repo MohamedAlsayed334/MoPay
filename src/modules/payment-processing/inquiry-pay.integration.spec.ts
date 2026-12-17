@@ -1,5 +1,4 @@
 import { createRequire } from 'node:module';
-import { randomUUID } from 'node:crypto';
 import { AddressInfo } from 'node:net';
 import { Server } from 'node:http';
 import { INestApplication } from '@nestjs/common';
@@ -14,8 +13,6 @@ import { LedgerEntry } from '../accounts-wallet/ledger-entry.entity';
 import { AuthModule } from '../auth/auth.module';
 import { BillerCatalogModule } from '../biller-catalog/biller-catalog.module';
 import { BillerCatalogService } from '../biller-catalog/biller-catalog.service';
-import { Biller } from '../biller-catalog/biller.entity';
-import { BillerService } from '../biller-catalog/biller-service.entity';
 import { BillerIntegrationModule } from '../biller-integration/biller-integration.module';
 import { FeesModule } from '../fees/fees.module';
 import { AuditModule } from '../platform/audit/audit.module';
@@ -92,6 +89,7 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
       process.env.ELECTROCO_BASE_URL = previousBaseUrl;
     }
     await app?.close();
+    mockServer.closeAllConnections?.();
     await new Promise<void>((resolve) => mockServer.close(() => resolve()));
   });
 

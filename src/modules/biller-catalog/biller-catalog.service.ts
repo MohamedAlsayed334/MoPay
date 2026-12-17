@@ -311,6 +311,18 @@ export class BillerCatalogService {
     return service;
   }
 
+  /** Port for inquiry/pay: the service and its biller (for biller code). */
+  async getServiceContext(
+    billerServiceId: string,
+  ): Promise<{ service: BillerService; biller: Biller }> {
+    const service = await this.getBillerService(billerServiceId);
+    const biller = await this.billers.findOneBy({ id: service.billerId });
+    if (!biller) {
+      throw new NotFoundException('Biller not found');
+    }
+    return { service, biller };
+  }
+
   /**
    * Port for later inquiry/payment tickets to reject NEW work for a
    * disabled biller/service with BILLER_DISABLED (US-6). Returns

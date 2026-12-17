@@ -202,6 +202,15 @@ export class AccountsWalletService {
     return wallet;
   }
 
+  /** Seeded system wallet id (FEE_INCOME, BILLER_CLEARING, CARD_CLEARING). */
+  async getSystemWalletId(systemCode: string): Promise<string> {
+    const wallet = await this.wallets.findOne({ where: { systemCode } });
+    if (!wallet) {
+      throw new NotFoundException(`System wallet ${systemCode} not found`);
+    }
+    return wallet.id;
+  }
+
   /**
    * Wallet view (US-3): derived available/held balances plus paginated
    * history, newest first. Both reads run in one REPEATABLE READ

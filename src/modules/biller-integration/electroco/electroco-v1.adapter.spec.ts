@@ -25,6 +25,7 @@ describe('ElectroCo v1 adapter + factory (issue #20, US-8/US-9)', () => {
   });
 
   afterAll(async () => {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
