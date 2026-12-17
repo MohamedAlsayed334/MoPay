@@ -110,16 +110,13 @@ function hashPayRequest(body: {
   amount: string;
   fee: string;
 }): string {
-  return createHash('sha256')
-    .update(
-      JSON.stringify({
-        billerServiceId: body.billerServiceId,
-        accountRef: body.accountRef,
-        amount: body.amount,
-        fee: body.fee,
-      }),
-    )
-    .digest('hex');
+  const canonical = JSON.stringify([
+    body.billerServiceId,
+    body.accountRef,
+    body.amount,
+    body.fee,
+  ]);
+  return createHash('sha256').update(canonical).digest('hex');
 }
 
 function isUniqueViolation(err: unknown): boolean {
@@ -183,9 +180,7 @@ export class PaymentProcessingService {
       fee,
     });
 
-    const existing = await this.payments.findOne({
-      where: { initiatedByUserId: requesterUserId, idempotencyKey: key },
-    });
+    const existing = await this.findByIdempotencyKey(requesterUserId, key);
     if (existing) {
       return this.replayOrConflict(existing, requestHash);
     }
@@ -233,12 +228,19 @@ export class PaymentProcessingService {
       if (!isUniqueViolation(err)) throw err;
       // The UNIQUE(initiated_by_user_id, idempotency_key) constraint lost
       // a race with an identical/key-sharing request; replay its result.
-      const winner = await this.payments.findOne({
-        where: { initiatedByUserId: requesterUserId, idempotencyKey: key },
-      });
+      const winner = await this.findByIdempotencyKey(requesterUserId, key);
       if (!winner) throw err;
       return this.replayOrConflict(winner, requestHash);
     }
+  }
+
+  private findByIdempotencyKey(
+    requesterUserId: string,
+    idempotencyKey: string,
+  ): Promise<Payment | null> {
+    return this.payments.findOne({
+      where: { initiatedByUserId: requesterUserId, idempotencyKey },
+    });
   }
 
   /** Creates an Initiated payment row (minimal, for this and later tickets). */
