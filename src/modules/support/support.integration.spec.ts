@@ -12,7 +12,11 @@ import { hashPassword } from '../auth/password';
 import { User } from '../auth/user.entity';
 import { UserRole } from '../auth/user-role.enum';
 import { BillerIntegrationModule } from '../biller-integration/biller-integration.module';
-import { PaymentAttempt } from '../biller-integration/payment-attempt.entity';
+import {
+  AttemptOutcome,
+  AttemptType,
+  PaymentAttempt,
+} from '../biller-integration/payment-attempt.entity';
 import { PaymentState } from '../payment-processing/payment.entity';
 import { PaymentProcessingModule } from '../payment-processing/payment-processing.module';
 import { PaymentProcessingService } from '../payment-processing/payment-processing.service';
@@ -110,11 +114,11 @@ describeIfInfra('Support payment search and audit view (integration, T22)', () =
     await attempts.save(
       attempts.create({
         paymentId: payment.id,
-        attemptType: 'SEND',
+        attemptType: AttemptType.SEND,
         requestPayload: { reference: payment.reference },
         responsePayload: { status: 'CONFIRMED' },
         billerErrorCode: null,
-        outcome: 'CONFIRMED',
+        outcome: AttemptOutcome.CONFIRMED,
         durationMs: 120,
       }),
     );
@@ -148,8 +152,8 @@ describeIfInfra('Support payment search and audit view (integration, T22)', () =
     expect(response.body.billerExchanges).toHaveLength(1);
     expect(response.body.billerExchanges[0]).toMatchObject({
       paymentId,
-      attemptType: 'SEND',
-      outcome: 'CONFIRMED',
+      attemptType: AttemptType.SEND,
+      outcome: AttemptOutcome.CONFIRMED,
     });
 
     await request(app.getHttpServer())

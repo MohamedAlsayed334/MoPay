@@ -13,6 +13,18 @@ import {
   AccountsWalletService,
   InsufficientFundsError,
 } from '../accounts-wallet/accounts-wallet.service';
+import {
+  BILLER_CLEARING_SYSTEM_CODE,
+  FEE_INCOME_SYSTEM_CODE,
+} from '../accounts-wallet/wallet.entity';
+import { BillerCatalogService } from '../biller-catalog/biller-catalog.service';
+import { BillerPayOutcome } from '../biller-integration/biller-gateway';
+import { BillerGatewayFactory } from '../biller-integration/biller-gateway.factory';
+import {
+  AttemptOutcome,
+  AttemptType,
+} from '../biller-integration/payment-attempt.entity';
+import { PaymentAttemptService } from '../biller-integration/payment-attempt.service';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
 import {
   assertNonNegativeMoney,
@@ -23,6 +35,7 @@ import {
 import { UUID_PATTERN } from '../platform/validation/uuid';
 import { Payment, PaymentState } from './payment.entity';
 import { PaymentEvent } from './payment-event.entity';
+import { Inquiry } from './inquiry.entity';
 import { handlerFor, type BillerOutcome } from './payment-states';
 
 export type { BillerOutcome } from './payment-states';
@@ -42,6 +55,7 @@ export interface CreatePaymentParams {
 }
 
 export interface PayParams {
+  inquiryId?: string;
   billerServiceId?: string;
   accountRef?: string;
   amount?: string;
@@ -57,6 +71,26 @@ export class IdempotencyKeyReusedError extends ConflictException {
   ) {
     super({ code: 'IDEMPOTENCY_KEY_REUSED', message });
     this.name = 'IdempotencyKeyReusedError';
+  }
+}
+
+/** D-6: the inquiry snapshot is older than its 10-minute (configurable) TTL. */
+export class InquiryExpiredError extends BadRequestException {
+  readonly code = 'INQUIRY_EXPIRED';
+
+  constructor(message = 'Inquiry has expired; please inquire again') {
+    super({ code: 'INQUIRY_EXPIRED', message });
+    this.name = 'InquiryExpiredError';
+  }
+}
+
+/** D-6: the inquiry snapshot already produced a payment. */
+export class InquiryAlreadyUsedError extends ConflictException {
+  readonly code = 'INQUIRY_ALREADY_USED';
+
+  constructor(message = 'Inquiry was already used for a payment') {
+    super({ code: 'INQUIRY_ALREADY_USED', message });
+    this.name = 'InquiryAlreadyUsedError';
   }
 }
 
@@ -137,7 +171,12 @@ export class PaymentProcessingService {
     private readonly payments: Repository<Payment>,
     @InjectRepository(PaymentEvent)
     private readonly events: Repository<PaymentEvent>,
+    @InjectRepository(Inquiry)
+    private readonly inquiries: Repository<Inquiry>,
     private readonly wallets: AccountsWalletService,
+    private readonly billerCatalog: BillerCatalogService,
+    private readonly gateways: BillerGatewayFactory,
+    private readonly paymentAttempts: PaymentAttemptService,
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
   ) {}
@@ -160,6 +199,14 @@ export class PaymentProcessingService {
     if (key.length > 128) {
       throw new BadRequestException(
         'Idempotency-Key header must be at most 128 characters',
+      );
+    }
+
+    if (params?.inquiryId !== undefined) {
+      return this.payFromInquiry(
+        requesterUserId,
+        String(params.inquiryId ?? '').trim(),
+        key,
       );
     }
 
@@ -191,49 +238,25 @@ export class PaymentProcessingService {
     const wallet = await this.wallets.getWalletByOwner(requesterUserId);
 
     try {
-      const created = await this.dataSource.transaction(async (manager) => {
-        const repo = manager.getRepository(Payment);
-        const payment = await repo.save(
-          repo.create({
-            reference: `PAY-${randomUUID()}`,
-            initiatedByUserId: requesterUserId,
-            payerWalletId: wallet.id,
-            billerServiceId,
-            accountRef,
-            amount,
-            fee,
-            total,
-            state: PaymentState.Initiated,
-            reason: null,
-            idempotencyKey: key,
-            requestHash,
-          }),
-        );
-        await this.audit.record(manager, {
-          actorUserId: requesterUserId,
-          action: 'PAYMENT_CREATED',
-          entityType: 'Payment',
-          entityId: payment.id,
-          reason: 'pay request accepted',
-          details: {
-            reference: payment.reference,
-            billerServiceId,
-            accountRef,
-            amount,
-            fee,
-            total,
-          },
-        });
-        return payment;
-      });
+      const created = await this.dataSource.transaction((manager) =>
+        this.insertInitiatedPayment(manager, {
+          requesterUserId,
+          payerWalletId: wallet.id,
+          billerServiceId,
+          accountRef,
+          amount,
+          fee,
+          total,
+          key,
+          requestHash,
+          auditReason: 'pay request accepted',
+        }),
+      );
       return this.toPaymentStatusView(created);
     } catch (err) {
-      if (!isUniqueViolation(err)) throw err;
       // The UNIQUE(initiated_by_user_id, idempotency_key) constraint lost
       // a race with an identical/key-sharing request; replay its result.
-      const winner = await this.findByIdempotencyKey(requesterUserId, key);
-      if (!winner) throw err;
-      return this.replayOrConflict(winner, requestHash);
+      return this.replayAfterIdempotencyRace(err, requesterUserId, key, requestHash);
     }
   }
 
@@ -277,6 +300,279 @@ export class PaymentProcessingService {
         actorUserId: payment.initiatedByUserId,
       });
     });
+  }
+
+  /**
+   * US-9/D-6 happy-path pay from an inquiry snapshot: creates the payment
+   * Initiated, holds funds, sends it to the biller, and on confirmation
+   * completes it and settles amount + fee from the payer's held funds.
+   */
+  private async payFromInquiry(
+    requesterUserId: string,
+    inquiryId: string,
+    key: string,
+  ): Promise<PaymentStatusView> {
+    if (!UUID_PATTERN.test(inquiryId)) {
+      throw new BadRequestException('inquiryId must be a UUID');
+    }
+    const requestHash = createHash('sha256')
+      .update(JSON.stringify(['inquiry', inquiryId]))
+      .digest('hex');
+
+    const existing = await this.findByIdempotencyKey(requesterUserId, key);
+    if (existing) {
+      return this.replayOrConflict(existing, requestHash);
+    }
+
+    const inquiry = await this.inquiries.findOne({
+      where: { id: inquiryId },
+    });
+    this.assertInquiryUsable(inquiry, requesterUserId);
+    // US-6: paying a bill is new work, so a disabled service/biller is refused.
+    const { biller } = await this.billerCatalog.getActiveServiceAndBiller(
+      inquiry.billerServiceId,
+    );
+
+    const wallet = await this.wallets.getWalletByOwner(requesterUserId);
+
+    let created: Payment;
+    try {
+      created = await this.dataSource.transaction(async (manager) => {
+        const inquiryRepo = manager.getRepository(Inquiry);
+        const lockedInquiry = await inquiryRepo.findOne({
+          where: { id: inquiryId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        this.assertInquiryUsable(lockedInquiry, requesterUserId);
+        const payment = await this.insertInitiatedPayment(manager, {
+          requesterUserId,
+          payerWalletId: wallet.id,
+          billerServiceId: lockedInquiry.billerServiceId,
+          accountRef: lockedInquiry.accountRef,
+          amount: lockedInquiry.amount,
+          fee: lockedInquiry.fee,
+          total: lockedInquiry.total,
+          key,
+          requestHash,
+          auditReason: 'pay request accepted from inquiry snapshot',
+          auditDetails: { inquiryId },
+        });
+        lockedInquiry.paymentId = payment.id;
+        await inquiryRepo.save(lockedInquiry);
+        return payment;
+      });
+    } catch (err) {
+      return this.replayAfterIdempotencyRace(err, requesterUserId, key, requestHash);
+    }
+
+    const held = await this.holdForPayment(created.id);
+    if (held.state !== PaymentState.FundsHeld) {
+      return this.toPaymentStatusView(held);
+    }
+
+    const sent = await this.transition(created.id, {
+      to: PaymentState.SentToBiller,
+      reason: 'sent to biller',
+      actorUserId: requesterUserId,
+    });
+
+    const gateway = this.gateways.forBiller(biller.code);
+    const startedAt = Date.now();
+    let result: BillerPayOutcome;
+    try {
+      result = await gateway.pay({
+        reference: sent.reference,
+        accountRef: sent.accountRef,
+        amount: sent.amount,
+      });
+    } catch (err) {
+      await this.paymentAttempts.record({
+        paymentId: sent.id,
+        attemptType: AttemptType.SEND,
+        requestPayload: {
+          reference: sent.reference,
+          accountRef: sent.accountRef,
+          amount: sent.amount,
+        },
+        outcome: AttemptOutcome.ERROR,
+        billerErrorCode: 'BILLER_ERROR',
+        durationMs: Date.now() - startedAt,
+      });
+      throw err;
+    }
+
+    await this.paymentAttempts.record({
+      paymentId: sent.id,
+      attemptType: AttemptType.SEND,
+      requestPayload: {
+        reference: sent.reference,
+        accountRef: sent.accountRef,
+        amount: sent.amount,
+      },
+      responsePayload: result,
+      billerErrorCode: result.outcome === 'REFUSED' ? result.reason : null,
+      outcome:
+        result.outcome === 'CONFIRMED'
+          ? AttemptOutcome.CONFIRMED
+          : result.outcome === 'REFUSED'
+            ? AttemptOutcome.REFUSED
+            : AttemptOutcome.TIMEOUT,
+      durationMs: Date.now() - startedAt,
+    });
+
+    if (result.outcome === 'CONFIRMED') {
+      const applied = await this.dataSource.transaction((manager) =>
+        this.confirmAndSettle(manager, sent, requesterUserId),
+      );
+      return this.toPaymentStatusView(applied.payment);
+    }
+
+    if (result.outcome === 'REFUSED') {
+      const applied = await this.applyBillerResult({
+        reference: sent.reference,
+        outcome: 'REFUSED',
+        reason: result.reason,
+        actorUserId: requesterUserId,
+      });
+      return this.toPaymentStatusView(applied.payment);
+    }
+
+    const applied = await this.applyBillerResult({
+      reference: sent.reference,
+      outcome: 'TIMEOUT',
+      reason: 'biller did not answer in time',
+      actorUserId: requesterUserId,
+    });
+    return this.toPaymentStatusView(applied.payment);
+  }
+
+  /**
+   * D-6: an inquiry must belong to the requester, be unused and unexpired.
+   * Runs before the transaction and again under the row lock.
+   */
+  private assertInquiryUsable(
+    inquiry: Inquiry | null,
+    requesterUserId: string,
+  ): asserts inquiry is Inquiry {
+    if (!inquiry || inquiry.requesterUserId !== requesterUserId) {
+      throw new NotFoundException('Inquiry not found');
+    }
+    if (inquiry.paymentId) {
+      throw new InquiryAlreadyUsedError();
+    }
+    if (inquiry.expiresAt.getTime() <= Date.now()) {
+      throw new InquiryExpiredError();
+    }
+  }
+
+  /**
+   * US-9: Completed and the settlement ledger entries commit in ONE
+   * transaction (ADR-0002), so a crash cannot charge nothing after Completed.
+   */
+  private async confirmAndSettle(
+    manager: EntityManager,
+    payment: Payment,
+    requesterUserId: string,
+  ): Promise<ApplyBillerResultResult> {
+    const applied = await this.applyBillerResultWithManager(manager, {
+      reference: payment.reference,
+      outcome: 'CONFIRMED',
+      reason: 'biller confirmed payment',
+      actorUserId: requesterUserId,
+    });
+    if (applied.applied) {
+      await this.settleCompletedPayment(manager, applied.payment);
+    }
+    return applied;
+  }
+
+  /** US-9: convert the held total into final charges (amount + fee). */
+  private async settleCompletedPayment(
+    manager: EntityManager,
+    payment: Payment,
+  ): Promise<void> {
+    const billerClearingWalletId = await this.wallets.getSystemWalletId(
+      BILLER_CLEARING_SYSTEM_CODE,
+    );
+    const feeIncomeWalletId = await this.wallets.getSystemWalletId(
+      FEE_INCOME_SYSTEM_CODE,
+    );
+    await this.wallets.settle({
+      payerWalletId: payment.payerWalletId,
+      billerClearingWalletId,
+      feeIncomeWalletId,
+      amount: payment.amount,
+      fee: payment.fee,
+      paymentId: payment.id,
+      transactionId: randomUUID(),
+      actorUserId: payment.initiatedByUserId,
+      reason: 'settle completed payment',
+      entityManager: manager,
+    });
+  }
+
+  private async insertInitiatedPayment(
+    manager: EntityManager,
+    params: {
+      requesterUserId: string;
+      payerWalletId: string;
+      billerServiceId: string;
+      accountRef: string;
+      amount: string;
+      fee: string;
+      total: string;
+      key: string;
+      requestHash: string;
+      auditReason: string;
+      auditDetails?: Record<string, unknown>;
+    },
+  ): Promise<Payment> {
+    const repo = manager.getRepository(Payment);
+    const payment = await repo.save(
+      repo.create({
+        reference: `PAY-${randomUUID()}`,
+        initiatedByUserId: params.requesterUserId,
+        payerWalletId: params.payerWalletId,
+        billerServiceId: params.billerServiceId,
+        accountRef: params.accountRef,
+        amount: params.amount,
+        fee: params.fee,
+        total: params.total,
+        state: PaymentState.Initiated,
+        reason: null,
+        idempotencyKey: params.key,
+        requestHash: params.requestHash,
+      }),
+    );
+    await this.audit.record(manager, {
+      actorUserId: params.requesterUserId,
+      action: 'PAYMENT_CREATED',
+      entityType: 'Payment',
+      entityId: payment.id,
+      reason: params.auditReason,
+      details: {
+        reference: payment.reference,
+        billerServiceId: params.billerServiceId,
+        accountRef: params.accountRef,
+        amount: params.amount,
+        fee: params.fee,
+        total: params.total,
+        ...(params.auditDetails ?? {}),
+      },
+    });
+    return payment;
+  }
+
+  private async replayAfterIdempotencyRace(
+    err: unknown,
+    requesterUserId: string,
+    key: string,
+    requestHash: string,
+  ): Promise<PaymentStatusView> {
+    if (!isUniqueViolation(err)) throw err;
+    const winner = await this.findByIdempotencyKey(requesterUserId, key);
+    if (!winner) throw err;
+    return this.replayOrConflict(winner, requestHash);
   }
 
   private findByIdempotencyKey(
@@ -338,31 +634,38 @@ export class PaymentProcessingService {
   async applyBillerResult(
     params: ApplyBillerResultParams,
   ): Promise<ApplyBillerResultResult> {
-    return this.dataSource.transaction(async (manager) => {
-      const payment = await manager.findOne(Payment, {
-        where: { reference: params.reference },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!payment) {
-        throw new NotFoundException(
-          `Payment with reference ${params.reference} not found`,
-        );
-      }
+    return this.dataSource.transaction((manager) =>
+      this.applyBillerResultWithManager(manager, params),
+    );
+  }
 
-      const target = handlerFor(payment.state).targetForOutcome(params.outcome);
-      if (!target) {
-        this.logger.warn(
-          `Ignored duplicate or terminal biller result ${params.outcome} for payment ${params.reference} in state ${payment.state}`,
-        );
-        return { applied: false, payment };
-      }
-
-      const updated = await this.applyTransition(manager, payment, target, {
-        reason: params.reason,
-        actorUserId: params.actorUserId,
-      });
-      return { applied: true, payment: updated };
+  private async applyBillerResultWithManager(
+    manager: EntityManager,
+    params: ApplyBillerResultParams,
+  ): Promise<ApplyBillerResultResult> {
+    const payment = await manager.findOne(Payment, {
+      where: { reference: params.reference },
+      lock: { mode: 'pessimistic_write' },
     });
+    if (!payment) {
+      throw new NotFoundException(
+        `Payment with reference ${params.reference} not found`,
+      );
+    }
+
+    const target = handlerFor(payment.state).targetForOutcome(params.outcome);
+    if (!target) {
+      this.logger.warn(
+        `Ignored duplicate or terminal biller result ${params.outcome} for payment ${params.reference} in state ${payment.state}`,
+      );
+      return { applied: false, payment };
+    }
+
+    const updated = await this.applyTransition(manager, payment, target, {
+      reason: params.reason,
+      actorUserId: params.actorUserId,
+    });
+    return { applied: true, payment: updated };
   }
 
   /**

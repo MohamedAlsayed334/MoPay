@@ -13,3 +13,7 @@ services:
     image: public.ecr.aws/docker/library/postgres:17-alpine
   redis:
     image: public.ecr.aws/docker/library/redis:7-alpine
+  mocks:
+    build:
+      args:
+        NODE_IMAGE: public.ecr.aws/docker/library/node:24-alpine

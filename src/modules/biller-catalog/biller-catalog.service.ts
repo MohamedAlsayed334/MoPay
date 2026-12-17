@@ -311,17 +311,36 @@ export class BillerCatalogService {
     return service;
   }
 
+  /** Port for inquiry/pay: the service and its biller (for biller code). */
+  async getServiceAndBiller(
+    billerServiceId: string,
+  ): Promise<{ service: BillerService; biller: Biller }> {
+    const service = await this.getBillerService(billerServiceId);
+    const biller = await this.billers.findOneBy({ id: service.billerId });
+    if (!biller) {
+      throw new NotFoundException('Biller not found');
+    }
+    return { service, biller };
+  }
+
   /**
    * Port for later inquiry/payment tickets to reject NEW work for a
    * disabled biller/service with BILLER_DISABLED (US-6). Returns
    * nothing on success; in-flight payments never call this.
    */
   async assertActiveForNewWork(billerServiceId: string): Promise<void> {
-    const service = await this.getBillerService(billerServiceId);
-    const biller = await this.billers.findOneBy({ id: service.billerId });
-    if (!service.isActive || !biller?.isActive) {
+    await this.getActiveServiceAndBiller(billerServiceId);
+  }
+
+  /** One lookup that returns the service and biller, or rejects if disabled. */
+  async getActiveServiceAndBiller(
+    billerServiceId: string,
+  ): Promise<{ service: BillerService; biller: Biller }> {
+    const context = await this.getServiceAndBiller(billerServiceId);
+    if (!context.service.isActive || !context.biller.isActive) {
       throw new BillerDisabledError();
     }
+    return context;
   }
 
   /** US-7: active billers with their active services only. */

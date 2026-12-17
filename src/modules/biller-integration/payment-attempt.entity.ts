@@ -5,7 +5,25 @@ import {
   PrimaryGeneratedColumn,
 } from 'typeorm';
 
-/** One row per biller call/callback/re-query (US-20, phase2-spec). */
+/** One row per call to a biller (requirements section 3, ER design). */
+export enum AttemptType {
+  SEND = 'SEND',
+  REQUERY = 'REQUERY',
+  CALLBACK = 'CALLBACK',
+}
+
+export enum AttemptOutcome {
+  CONFIRMED = 'CONFIRMED',
+  REFUSED = 'REFUSED',
+  ACCEPTED = 'ACCEPTED',
+  TIMEOUT = 'TIMEOUT',
+  ERROR = 'ERROR',
+}
+
+/**
+ * Biller Integration owns `payment_attempts` (ADR-0003): every gateway
+ * call/callback/re-query attempt is recorded here.
+ */
 @Entity('payment_attempts')
 export class PaymentAttempt {
   @PrimaryGeneratedColumn('uuid')
@@ -15,7 +33,7 @@ export class PaymentAttempt {
   paymentId!: string;
 
   @Column({ name: 'attempt_type', type: 'varchar', length: 10 })
-  attemptType!: string;
+  attemptType!: AttemptType;
 
   @Column({ name: 'request_payload', type: 'jsonb', nullable: true })
   requestPayload!: Record<string, unknown> | null;
@@ -23,16 +41,11 @@ export class PaymentAttempt {
   @Column({ name: 'response_payload', type: 'jsonb', nullable: true })
   responsePayload!: Record<string, unknown> | null;
 
-  @Column({
-    name: 'biller_error_code',
-    type: 'varchar',
-    length: 30,
-    nullable: true,
-  })
+  @Column({ name: 'biller_error_code', type: 'varchar', length: 30, nullable: true })
   billerErrorCode!: string | null;
 
   @Column({ type: 'varchar', length: 10 })
-  outcome!: string;
+  outcome!: AttemptOutcome;
 
   @Column({ name: 'duration_ms', type: 'integer', nullable: true })
   durationMs!: number | null;
