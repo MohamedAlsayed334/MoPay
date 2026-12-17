@@ -128,14 +128,28 @@ describeIfInfra('Admin daily totals (integration, US-28)', () => {
     amount: string;
     createdAt: string;
   }) {
-    const [entry] = await dataSource.query(
+    const [feeIncome] = await dataSource.query(
+      'SELECT "id" FROM "wallets" WHERE "system_code" = $1',
+      ['FEE_INCOME'],
+    );
+    // Double-entry journal: agent AVAILABLE +commission, FEE_INCOME
+    // AVAILABLE -commission, in one transaction. The deferred zero-sum
+    // trigger rejects any one-sided row.
+    await dataSource.query(
       `INSERT INTO "ledger_entries"
         ("transaction_id","wallet_id","bucket","amount","type","payment_id","refund_id","created_at")
-       VALUES ($1,$2,'AVAILABLE',$3,'COMMISSION',NULL,NULL,$4)
-       RETURNING "id"`,
-      [randomUUID(), params.walletId, params.amount, params.createdAt],
+       VALUES
+        ($1,$2,'AVAILABLE',$3,'COMMISSION',NULL,NULL,$5),
+        ($1,$4,'AVAILABLE',$6,'COMMISSION',NULL,NULL,$5)`,
+      [
+        randomUUID(),
+        params.walletId,
+        params.amount,
+        feeIncome.id,
+        params.createdAt,
+        `-${params.amount}`,
+      ],
     );
-    return entry;
   }
 
   it('US-28: admin gets daily totals for the Cairo day (counts/amounts/fees, commissions, failures per biller) with midnight boundary', async () => {

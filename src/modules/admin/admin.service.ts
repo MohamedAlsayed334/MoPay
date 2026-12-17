@@ -138,9 +138,12 @@ export class AdminService {
           (($1::date)::timestamp AT TIME ZONE 'Africa/Cairo') AS start_at,
           ((($1::date) + INTERVAL '1 day')::timestamp AT TIME ZONE 'Africa/Cairo') AS end_at
       )
+      -- Only the positive leg is paid to the agent; the FEE_INCOME
+      -- offset leg is negative, so netting both would always be zero.
       SELECT COALESCE(SUM(le.amount), 0)::text AS "commissionsPaid"
       FROM "ledger_entries" le, bounds b
       WHERE le."type" = 'COMMISSION'
+        AND le."amount" > 0
         AND le."created_at" >= b.start_at AND le."created_at" < b.end_at
       `,
       [day],
