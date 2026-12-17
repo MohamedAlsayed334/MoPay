@@ -2,12 +2,14 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BillerGatewayFactory } from './biller-gateway.factory';
+import { BillerIntegrationService } from './biller-integration.service';
 import { PaymentAttempt } from './payment-attempt.entity';
 import { PaymentAttemptService } from './payment-attempt.service';
 
 @Module({
   imports: [ConfigModule, TypeOrmModule.forFeature([PaymentAttempt])],
   providers: [
+    BillerIntegrationService,
     PaymentAttemptService,
     {
       provide: BillerGatewayFactory,
@@ -24,6 +26,6 @@ import { PaymentAttemptService } from './payment-attempt.service';
         }),
     },
   ],
-  exports: [BillerGatewayFactory, PaymentAttemptService],
+  exports: [BillerIntegrationService, BillerGatewayFactory, PaymentAttemptService],
 })
 export class BillerIntegrationModule {}

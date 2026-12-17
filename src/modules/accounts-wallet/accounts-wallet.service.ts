@@ -179,6 +179,14 @@ export class AccountsWalletService {
     }
   }
 
+  /** US-20: read-only ledger entries for a payment, oldest first. */
+  listLedgerEntriesForPayment(paymentId: string): Promise<LedgerEntry[]> {
+    return this.ledger.find({
+      where: { paymentId },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+  }
+
   /**
    * US-2: admin upgrades a customer to VERIFIED. Accounts & Wallet
    * owns the users table (ADR-0003), so the user row change and its
