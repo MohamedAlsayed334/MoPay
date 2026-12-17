@@ -8,7 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, LessThanOrEqual, Repository } from 'typeorm';
 import {
   AccountsWalletService,
   InsufficientFundsError,
@@ -39,6 +39,23 @@ import { PaymentEvent } from './payment-event.entity';
 import { PaymentFraudHistoryAdapter } from './payment-fraud-history.adapter';
 import { Inquiry } from './inquiry.entity';
 import { handlerFor, type BillerOutcome } from './payment-states';
+
+export const PAYMENT_CLOCK = Symbol('PAYMENT_CLOCK');
+export interface PaymentClock {
+  now(): Date;
+}
+
+export const PAYMENT_REQUERY_CONFIG = Symbol('PAYMENT_REQUERY_CONFIG');
+export interface PaymentRequeryConfig {
+  /** Delay in minutes before each re-query attempt (1-based by attempt index). */
+  delaysMinutes: number[];
+  maxAttempts: number;
+}
+
+const DEFAULT_REQUERY_CONFIG: PaymentRequeryConfig = {
+  delaysMinutes: [1, 5, 15],
+  maxAttempts: 3,
+};
 
 export type { BillerOutcome } from './payment-states';
 
@@ -183,7 +200,33 @@ export class PaymentProcessingService {
     private readonly fraudHistory: PaymentFraudHistoryAdapter,
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
+    @Optional() @Inject(PAYMENT_CLOCK)
+    private readonly clock?: PaymentClock,
+    @Optional() @Inject(PAYMENT_REQUERY_CONFIG)
+    private readonly requeryConfig?: PaymentRequeryConfig,
   ) {}
+
+  private now(): Date {
+    return this.clock?.now() ?? new Date();
+  }
+
+  private getRequeryConfig(): PaymentRequeryConfig {
+    const cfg = this.requeryConfig ?? DEFAULT_REQUERY_CONFIG;
+    const delays = cfg.delaysMinutes.length > 0 ? cfg.delaysMinutes : DEFAULT_REQUERY_CONFIG.delaysMinutes;
+    const maxAttempts = cfg.maxAttempts > 0 ? cfg.maxAttempts : DEFAULT_REQUERY_CONFIG.maxAttempts;
+    return { delaysMinutes: delays, maxAttempts };
+  }
+
+  private scheduleNextRequery(payment: Payment, now: Date): void {
+    const cfg = this.getRequeryConfig();
+    const nextAttempt = payment.requeryCount + 1;
+    if (nextAttempt > cfg.maxAttempts) {
+      payment.nextRequeryAt = null;
+      return;
+    }
+    const delayMinutes = cfg.delaysMinutes[Math.min(nextAttempt - 1, cfg.delaysMinutes.length - 1)];
+    payment.nextRequeryAt = new Date(now.getTime() + delayMinutes * 60_000);
+  }
 
   /**
    * US-10/HC1 pay command. The idempotency key is scoped to the requester
@@ -459,6 +502,11 @@ export class PaymentProcessingService {
       reason: 'biller did not answer in time',
       actorUserId: requesterUserId,
     });
+    if (applied.applied && applied.payment.state === PaymentState.Unknown) {
+      const now = this.now();
+      this.scheduleNextRequery(applied.payment, now);
+      await this.payments.save(applied.payment);
+    }
     return this.toPaymentStatusView(applied.payment);
   }
 
@@ -539,6 +587,110 @@ export class PaymentProcessingService {
       await this.settleCompletedPayment(manager, applied.payment);
     }
     return applied;
+  }
+
+  /**
+   * US-13: poll DB-scheduled Unknown payments and resolve them via the
+   * biller re-query + ApplyBillerResult. Never routes through the broker.
+   */
+  async processDueRequeries(): Promise<{ processed: number }> {
+    const now = this.now();
+    const due = await this.payments.find({
+      where: {
+        state: PaymentState.Unknown,
+        nextRequeryAt: LessThanOrEqual(now),
+      },
+      order: { nextRequeryAt: 'ASC', createdAt: 'ASC' },
+      take: 50,
+    });
+
+    let processed = 0;
+    for (const candidate of due) {
+      const did = await this.dataSource.transaction(async (manager) => {
+        const payment = await manager.findOne(Payment, {
+          where: { id: candidate.id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!payment || payment.state !== PaymentState.Unknown || !payment.nextRequeryAt || payment.nextRequeryAt.getTime() > now.getTime()) {
+          return false;
+        }
+
+        const { biller } = await this.billerCatalog.getServiceAndBiller(payment.billerServiceId);
+        const gateway = this.gateways.forBiller(biller.code);
+        const startedAt = Date.now();
+        let result: BillerPayOutcome;
+        try {
+          result = await gateway.requery({
+            reference: payment.reference,
+            accountRef: payment.accountRef,
+            amount: payment.amount,
+          });
+        } catch (err) {
+          await this.paymentAttempts.record({
+            paymentId: payment.id,
+            attemptType: AttemptType.REQUERY,
+            requestPayload: { reference: payment.reference, accountRef: payment.accountRef, amount: payment.amount },
+            outcome: AttemptOutcome.ERROR,
+            billerErrorCode: 'BILLER_ERROR',
+            durationMs: Date.now() - startedAt,
+          });
+          throw err;
+        }
+
+        await this.paymentAttempts.record({
+          paymentId: payment.id,
+          attemptType: AttemptType.REQUERY,
+          requestPayload: { reference: payment.reference, accountRef: payment.accountRef, amount: payment.amount },
+          responsePayload: result as unknown as Record<string, unknown>,
+          billerErrorCode: result.outcome === 'REFUSED' ? result.reason : null,
+          outcome:
+            result.outcome === 'CONFIRMED'
+              ? AttemptOutcome.CONFIRMED
+              : result.outcome === 'REFUSED'
+                ? AttemptOutcome.REFUSED
+                : AttemptOutcome.TIMEOUT,
+          durationMs: Date.now() - startedAt,
+        });
+
+        if (result.outcome === 'CONFIRMED') {
+          const applied = await this.applyBillerResultWithManager(manager, {
+            reference: payment.reference,
+            outcome: 'CONFIRMED',
+            reason: 'biller confirmed on re-query',
+            actorUserId: null,
+          });
+          if (applied.applied) {
+            await this.settleCompletedPayment(manager, applied.payment);
+          }
+          applied.payment.nextRequeryAt = null;
+          applied.payment.requeryCount = payment.requeryCount + 1;
+          await manager.save(applied.payment);
+          return true;
+        }
+
+        if (result.outcome === 'REFUSED') {
+          const applied = await this.applyBillerResultWithManager(manager, {
+            reference: payment.reference,
+            outcome: 'REFUSED',
+            reason: result.reason,
+            actorUserId: null,
+          });
+          applied.payment.nextRequeryAt = null;
+          applied.payment.requeryCount = payment.requeryCount + 1;
+          await manager.save(applied.payment);
+          return true;
+        }
+
+        // TIMEOUT / no clear answer: count attempt and schedule next or stop.
+        payment.requeryCount = payment.requeryCount + 1;
+        this.scheduleNextRequery(payment, now);
+        await manager.save(payment);
+        return true;
+      });
+      if (did) processed += 1;
+    }
+
+    return { processed };
   }
 
   /** US-9: convert the held total into final charges (amount + fee). */

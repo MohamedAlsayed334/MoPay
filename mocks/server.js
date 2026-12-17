@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 /**
  * Independent mock billers platform (phase2-spec section 4).
@@ -7,6 +7,7 @@
  * ElectroCo v1 (REST/JSON):
  *   GET  /electroco/v1/bills/:meter        bill inquiry
  *   POST /electroco/v1/payments            immediate confirmation
+ *   GET  /electroco/v1/payments/:reference payment status (re-query)
  *   GET  /electroco/v1/settlement?date=    CSV settlement file
  *
  * Deterministic account-ref failure controls (substring of meter/account ref):
@@ -101,6 +102,25 @@ function createMockServer() {
         amountDue: ELECTROCO_AMOUNT_DUE,
         currency: 'EGP',
         billReference: `EC-BILL-${meter}`,
+      });
+    }
+
+    const paymentStatusMatch = path.match(/^\/electroco\/v1\/payments\/([^/]+)$/);
+    if (req.method === 'GET' && paymentStatusMatch) {
+      const reference = decodeURIComponent(paymentStatusMatch[1]);
+      const meter = String(url.searchParams.get('meterNumber') ?? '');
+      const control = failureControl(meter);
+      if (await respondToFailureControl(res, control, meter, true)) return;
+      const found = electroco.payments.find((p) => p.reference === reference);
+      if (!found) {
+        return sendJson(res, 404, { code: 'NOT_FOUND', message: 'Payment not found' });
+      }
+      return sendJson(res, 200, {
+        status: 'PAID',
+        reference: found.reference,
+        billerReference: `EC-RCPT-${found.reference}`,
+        paidAmount: found.amount,
+        paidAt: found.paidAt,
       });
     }
 

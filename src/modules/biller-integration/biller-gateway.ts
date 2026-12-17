@@ -43,6 +43,12 @@ export type BillerPayOutcome =
   | { outcome: 'REFUSED'; reason: string }
   | { outcome: 'TIMEOUT' };
 
+export interface BillerRequeryRequest {
+  reference: string;
+  accountRef: string;
+  amount: string;
+}
+
 /**
  * Port implemented by every biller adapter (Adapter pattern, US-15).
  * Payment Processing depends only on this interface, never on a biller
@@ -51,4 +57,6 @@ export type BillerPayOutcome =
 export interface BillerGateway {
   inquire(request: BillerInquiryRequest): Promise<BillerInquiryResult>;
   pay(request: BillerPayRequest): Promise<BillerPayOutcome>;
+  /** US-13: ask the biller for the final outcome of a previously sent payment. */
+  requery(request: BillerRequeryRequest): Promise<BillerPayOutcome>;
 }
