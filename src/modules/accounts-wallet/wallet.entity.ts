@@ -12,6 +12,9 @@ export enum WalletKind {
 
 /** External-funds offset for simulated card top-ups (US-4). */
 export const CARD_CLEARING_SYSTEM_CODE = 'CARD_CLEARING';
+/** Seeded system wallets for completed payment settlement (D-17). */
+export const FEE_INCOME_SYSTEM_CODE = 'FEE_INCOME';
+export const BILLER_CLEARING_SYSTEM_CODE = 'BILLER_CLEARING';
 
 @Entity('wallets')
 export class Wallet {

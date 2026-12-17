@@ -13,6 +13,10 @@ import {
   AccountsWalletService,
   InsufficientFundsError,
 } from '../accounts-wallet/accounts-wallet.service';
+import {
+  BILLER_CLEARING_SYSTEM_CODE,
+  FEE_INCOME_SYSTEM_CODE,
+} from '../accounts-wallet/wallet.entity';
 import { BillerCatalogService } from '../biller-catalog/biller-catalog.service';
 import { BillerGatewayFactory } from '../biller-integration/biller-gateway.factory';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
@@ -320,21 +324,7 @@ export class PaymentProcessingService {
     const inquiry = await this.inquiries.findOne({
       where: { id: inquiryId },
     });
-    if (!inquiry || inquiry.requesterUserId !== requesterUserId) {
-      throw new NotFoundException('Inquiry not found');
-    }
-    if (inquiry.paymentId) {
-      throw new ConflictException({
-        code: 'INQUIRY_ALREADY_USED',
-        message: 'Inquiry was already used for a payment',
-      });
-    }
-    if (inquiry.expiresAt.getTime() <= Date.now()) {
-      throw new BadRequestException({
-        code: 'INQUIRY_EXPIRED',
-        message: 'Inquiry has expired; please inquire again',
-      });
-    }
+    this.assertInquiryUsable(inquiry, requesterUserId);
 
     const wallet = await this.wallets.getWalletByOwner(requesterUserId);
 
@@ -347,12 +337,7 @@ export class PaymentProcessingService {
           where: { id: inquiryId },
           lock: { mode: 'pessimistic_write' },
         });
-        if (!lockedInquiry || lockedInquiry.paymentId) {
-          throw new ConflictException({
-            code: 'INQUIRY_ALREADY_USED',
-            message: 'Inquiry was already used for a payment',
-          });
-        }
+        this.assertInquiryUsable(lockedInquiry, requesterUserId);
         const payment = await repo.save(
           repo.create({
             reference: `PAY-${randomUUID()}`,
@@ -449,12 +434,39 @@ export class PaymentProcessingService {
     return this.toPaymentStatusView(applied.payment);
   }
 
+  /**
+   * D-6: an inquiry must belong to the requester, be unused and unexpired.
+   * Runs before the transaction and again under the row lock.
+   */
+  private assertInquiryUsable(
+    inquiry: Inquiry | null,
+    requesterUserId: string,
+  ): asserts inquiry is Inquiry {
+    if (!inquiry || inquiry.requesterUserId !== requesterUserId) {
+      throw new NotFoundException('Inquiry not found');
+    }
+    if (inquiry.paymentId) {
+      throw new ConflictException({
+        code: 'INQUIRY_ALREADY_USED',
+        message: 'Inquiry was already used for a payment',
+      });
+    }
+    if (inquiry.expiresAt.getTime() <= Date.now()) {
+      throw new BadRequestException({
+        code: 'INQUIRY_EXPIRED',
+        message: 'Inquiry has expired; please inquire again',
+      });
+    }
+  }
+
   /** US-9: convert the held total into final charges (amount + fee). */
   private async settleCompletedPayment(payment: Payment): Promise<void> {
-    const billerClearingWalletId =
-      await this.wallets.getSystemWalletId('BILLER_CLEARING');
-    const feeIncomeWalletId =
-      await this.wallets.getSystemWalletId('FEE_INCOME');
+    const billerClearingWalletId = await this.wallets.getSystemWalletId(
+      BILLER_CLEARING_SYSTEM_CODE,
+    );
+    const feeIncomeWalletId = await this.wallets.getSystemWalletId(
+      FEE_INCOME_SYSTEM_CODE,
+    );
     await this.wallets.settle({
       payerWalletId: payment.payerWalletId,
       billerClearingWalletId,
