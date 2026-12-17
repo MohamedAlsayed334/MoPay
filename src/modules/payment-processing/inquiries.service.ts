@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -99,14 +95,6 @@ export class InquiryService {
       }),
     );
     return this.toView(saved);
-  }
-
-  async getForRequester(id: string, requesterUserId: string): Promise<Inquiry> {
-    const inquiry = await this.inquiries.findOne({ where: { id } });
-    if (!inquiry || inquiry.requesterUserId !== requesterUserId) {
-      throw new NotFoundException('Inquiry not found');
-    }
-    return inquiry;
   }
 
   private expirySeconds(): number {
