@@ -8,11 +8,13 @@ import { DataSource, Repository } from 'typeorm';
 import { DatabaseModule } from '../platform/database/database.module';
 import { AuditModule } from '../platform/audit/audit.module';
 import { AuthModule } from '../auth/auth.module';
+import { hashPassword } from '../auth/password';
 import { User } from '../auth/user.entity';
+import { UserRole } from '../auth/user-role.enum';
 import { AccountsWalletService } from './accounts-wallet.service';
 import { AccountsWalletModule } from './accounts-wallet.module';
 import { LedgerEntry } from './ledger-entry.entity';
-import { Wallet } from './wallet.entity';
+import { Wallet, WalletKind } from './wallet.entity';
 
 const describeIfInfra = process.env.DATABASE_URL ? describe : describe.skip;
 
@@ -198,6 +200,126 @@ describeIfInfra('Wallet API (integration, US-1/US-3/US-4)', () => {
       expect(typeof item.reference).toBe('string');
       expect(typeof item.createdAt).toBe('string');
     }
+  });
+
+  it('US-1 race: two concurrent registrations for one phone create exactly one account and wallet', async () => {
+    const attempt = () =>
+      request(app.getHttpServer())
+        .post('/auth/register')
+        .send({ phone: '+201000000025', password: 'correct-password' });
+
+    const results = await Promise.allSettled([attempt(), attempt()]);
+    const statuses = results
+      .filter((r) => r.status === 'fulfilled')
+      .map((r) => (r as PromiseFulfilledResult<{ status: number }>).value.status)
+      .sort();
+    expect(statuses).toEqual([201, 409]);
+
+    expect(await users.count({ where: { phone: '+201000000025' } })).toBe(1);
+    const user = await users.findOneByOrFail({ phone: '+201000000025' });
+    expect(await wallets.count({ where: { ownerUserId: user.id } })).toBe(1);
+  });
+
+  it('US-4: an agent cash top-up debits the agent float and credits the customer in one transaction', async () => {
+    const agent = await users.save(
+      users.create({
+        phone: '+201000000023',
+        passwordHash: hashPassword('agent-password'),
+        role: UserRole.AGENT,
+      }),
+    );
+    const agentWallet = await wallets.save(
+      wallets.create({
+        ownerUserId: agent.id,
+        kind: WalletKind.USER,
+        systemCode: null,
+        currency: 'EGP',
+      }),
+    );
+
+    const agentLogin = await request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ phone: '+201000000023', password: 'agent-password' })
+      .expect(200);
+    const agentToken = agentLogin.body.accessToken as string;
+
+    // Agent float comes from a simulated card top-up first.
+    await request(app.getHttpServer())
+      .post('/wallet/top-up')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .send({ amount: '500.00' })
+      .expect(201);
+
+    const customer = await register('+201000000024').expect(201);
+
+    const toppedUp = await request(app.getHttpServer())
+      .post('/wallet/top-up/agent-cash')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .send({ phone: '+201000000024', amount: '200.00' })
+      .expect(201);
+
+    expect(toppedUp.body).toMatchObject({
+      walletId: customer.body.walletId,
+      available: '200.00',
+      agentAvailable: '300.00',
+    });
+
+    expect(await walletService.getBalance(agentWallet.id)).toEqual({
+      available: '300.00',
+      held: '0.00',
+    });
+    expect(await walletService.getBalance(customer.body.walletId)).toEqual({
+      available: '200.00',
+      held: '0.00',
+    });
+
+    // One balanced journal: agent -200.00 / customer +200.00, sum 0.
+    const entries = await ledger.find({ where: { transactionId: toppedUp.body.transactionId } });
+    expect(entries).toHaveLength(2);
+    const sum = entries.reduce((acc, e) => acc + Number(e.amount), 0);
+    expect(sum).toBe(0);
+  });
+
+  it('US-4: an agent cash top-up above the agent float is rejected and moves nothing', async () => {
+    const agent = await users.save(
+      users.create({
+        phone: '+201000000026',
+        passwordHash: hashPassword('agent-password'),
+        role: UserRole.AGENT,
+      }),
+    );
+    await wallets.save(
+      wallets.create({
+        ownerUserId: agent.id,
+        kind: WalletKind.USER,
+        systemCode: null,
+        currency: 'EGP',
+      }),
+    );
+    const agentLogin = await request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ phone: '+201000000026', password: 'agent-password' })
+      .expect(200);
+    const agentToken = agentLogin.body.accessToken as string;
+
+    await request(app.getHttpServer())
+      .post('/wallet/top-up')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .send({ amount: '100.00' })
+      .expect(201);
+
+    const customer = await register('+201000000027').expect(201);
+
+    await request(app.getHttpServer())
+      .post('/wallet/top-up/agent-cash')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .send({ phone: '+201000000027', amount: '200.00' })
+      .expect(400);
+
+    expect(await walletService.getBalance(customer.body.walletId)).toEqual({
+      available: '0.00',
+      held: '0.00',
+    });
   });
 
   it('rejects wallet access without a bearer token', async () => {

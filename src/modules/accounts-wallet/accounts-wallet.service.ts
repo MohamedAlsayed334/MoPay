@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
+import { UserRole } from '../auth/user-role.enum';
+import { User } from '../auth/user.entity';
+import { VerificationLevel } from '../auth/verification-level.enum';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
 import { LedgerBucket, LedgerEntry, LedgerEntryType } from './ledger-entry.entity';
 import { CARD_CLEARING_SYSTEM_CODE, Wallet, WalletKind } from './wallet.entity';
@@ -52,6 +56,18 @@ export interface TopUpCardParams extends MoneyMovementParams {
   transactionId?: string;
 }
 
+export interface RegisterCustomerParams {
+  phone: string;
+  passwordHash: string;
+}
+
+export interface AgentCashTopUpParams extends MoneyMovementParams {
+  agentUserId: string;
+  customerPhone: string;
+  amount: string;
+  transactionId?: string;
+}
+
 export interface WalletHistoryEntry {
   id: string;
   transactionId: string;
@@ -82,9 +98,64 @@ export class AccountsWalletService {
     private readonly wallets: Repository<Wallet>,
     @InjectRepository(LedgerEntry)
     private readonly ledger: Repository<LedgerEntry>,
+    @InjectRepository(User)
+    private readonly users: Repository<User>,
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
   ) {}
+
+  /**
+   * US-1 registration write, owned here per ADR-0003 (Accounts &
+   * Wallet owns users/wallets and is their sole writer): creates the
+   * BASIC CUSTOMER user and their USER wallet (0.00 EGP, derived from
+   * an empty ledger) plus the audit row in ONE transaction. Duplicate
+   * phone -> 409; the users.phone unique constraint is the race-safe
+   * backstop and a failed insert rolls the wallet back with it, so no
+   * orphan wallet can survive a lost registration race.
+   */
+  async registerCustomer(
+    params: RegisterCustomerParams,
+  ): Promise<{ userId: string; walletId: string }> {
+    try {
+      return await this.dataSource.transaction(async (manager) => {
+        const userRepo = manager.getRepository(User);
+        const existing = await userRepo.findOne({ where: { phone: params.phone } });
+        if (existing) {
+          throw new ConflictException('Phone already registered');
+        }
+
+        const user = await userRepo.save(
+          userRepo.create({
+            phone: params.phone,
+            passwordHash: params.passwordHash,
+            role: UserRole.CUSTOMER,
+            verificationLevel: VerificationLevel.BASIC,
+          }),
+        );
+        const wallet = await this.createWalletForUserInTx(manager, user.id);
+        await this.audit.record(manager, {
+          actorUserId: user.id,
+          action: 'USER_REGISTERED',
+          entityType: 'User',
+          entityId: user.id,
+          reason: 'customer registration (US-1)',
+          details: {
+            phone: params.phone,
+            role: UserRole.CUSTOMER,
+            verificationLevel: VerificationLevel.BASIC,
+            walletId: wallet.id,
+          },
+        });
+        return { userId: user.id, walletId: wallet.id };
+      });
+    } catch (err) {
+      if (err instanceof ConflictException) throw err;
+      if (isUniqueViolation(err)) {
+        throw new ConflictException('Phone already registered');
+      }
+      throw err;
+    }
+  }
 
   /**
    * Creates the single USER wallet for a newly registered customer
@@ -112,39 +183,138 @@ export class AccountsWalletService {
     return wallet;
   }
 
-  /** Wallet view (US-3): derived available/held balances plus paginated history, newest first. */
+  /**
+   * Wallet view (US-3): derived available/held balances plus paginated
+   * history, newest first. Both reads run in one REPEATABLE READ
+   * transaction so a concurrent top-up/hold cannot make the balances
+   * and the history disagree (snapshot skew).
+   */
   async getWalletView(ownerUserId: string, page = 1, size = 10): Promise<WalletView> {
     const wallet = await this.getWalletByOwner(ownerUserId);
     const safePage = Math.max(1, Math.trunc(page) || 1);
     const safeSize = Math.min(100, Math.max(1, Math.trunc(size) || 10));
 
-    const balance = await this.getBalance(wallet.id);
-    const [entries, total] = await this.ledger.findAndCount({
-      where: { walletId: wallet.id },
-      order: { createdAt: 'DESC', id: 'DESC' },
-      skip: (safePage - 1) * safeSize,
-      take: safeSize,
+    return this.dataSource.transaction(
+      'REPEATABLE READ',
+      async (manager) => {
+        const available = await this.getAvailableBalanceInTx(manager, wallet.id);
+        const held = await this.getHeldBalanceInTx(manager, wallet.id);
+        const [entries, total] = await manager.getRepository(LedgerEntry).findAndCount({
+          where: { walletId: wallet.id },
+          order: { createdAt: 'DESC', id: 'DESC' },
+          skip: (safePage - 1) * safeSize,
+          take: safeSize,
+        });
+
+        return {
+          walletId: wallet.id,
+          currency: wallet.currency,
+          available,
+          held,
+          history: entries.map((entry) => ({
+            id: entry.id,
+            transactionId: entry.transactionId,
+            reference: entry.transactionId,
+            bucket: entry.bucket,
+            amount: normalizeMoney(entry.amount),
+            type: entry.type,
+            paymentId: entry.paymentId,
+            refundId: entry.refundId,
+            createdAt: entry.createdAt,
+          })),
+          page: safePage,
+          size: safeSize,
+          total,
+        };
+      },
+    );
+  }
+
+  /**
+   * Agent cash top-up (US-4): the agent hands over cash and their
+   * float is debited while the customer is credited, in ONE
+   * transaction (balanced TOPUP pair). Both wallet rows are locked
+   * in id order so concurrent agent/customer operations cannot
+   * deadlock or race the float check.
+   */
+  async topUpAgentCash(params: AgentCashTopUpParams): Promise<{
+    transactionId: string;
+    customerUserId: string;
+    customerWalletId: string;
+  }> {
+    const amount = assertPositiveMoney(params.amount);
+    const transactionId = params.transactionId ?? randomUUID();
+
+    const customer = await this.users.findOne({ where: { phone: params.customerPhone } });
+    if (!customer) {
+      throw new NotFoundException('Customer not found');
+    }
+    if (customer.id === params.agentUserId) {
+      throw new BadRequestException('Agent cannot top up their own wallet with cash');
+    }
+
+    let customerWalletId = '';
+    await this.dataSource.transaction(async (manager) => {
+      const walletRepo = manager.getRepository(Wallet);
+      const agentWallet = await walletRepo.findOne({
+        where: { ownerUserId: params.agentUserId },
+      });
+      const customerWallet = await walletRepo.findOne({
+        where: { ownerUserId: customer.id },
+      });
+      if (!agentWallet || !customerWallet) {
+        throw new NotFoundException('Wallet not found');
+      }
+      customerWalletId = customerWallet.id;
+
+      for (const walletId of [agentWallet.id, customerWallet.id].sort()) {
+        await this.lockWalletRow(manager, walletId);
+      }
+
+      const agentAvailable = await this.getAvailableBalanceInTx(manager, agentWallet.id);
+      if (compareMoney(agentAvailable, amount) < 0) {
+        throw new BadRequestException('Insufficient agent float');
+      }
+
+      await this.insertEntries(manager, [
+        {
+          transactionId,
+          walletId: agentWallet.id,
+          bucket: LedgerBucket.AVAILABLE,
+          amount: negateMoney(amount),
+          type: LedgerEntryType.TOPUP,
+          paymentId: null,
+          refundId: null,
+        },
+        {
+          transactionId,
+          walletId: customerWallet.id,
+          bucket: LedgerBucket.AVAILABLE,
+          amount,
+          type: LedgerEntryType.TOPUP,
+          paymentId: null,
+          refundId: null,
+        },
+      ]);
+      await this.audit.record(manager, {
+        actorUserId: params.agentUserId,
+        action: 'WALLET_TOPUP_AGENT_CASH',
+        entityType: 'LedgerEntry',
+        entityId: transactionId,
+        reason: params.reason ?? 'agent cash top-up (US-4)',
+        details: {
+          agentWalletId: agentWallet.id,
+          customerWalletId: customerWallet.id,
+          amount,
+          source: 'AGENT_CASH',
+        },
+      });
     });
 
     return {
-      walletId: wallet.id,
-      currency: wallet.currency,
-      available: balance.available,
-      held: balance.held,
-      history: entries.map((entry) => ({
-        id: entry.id,
-        transactionId: entry.transactionId,
-        reference: entry.transactionId,
-        bucket: entry.bucket,
-        amount: normalizeMoney(entry.amount),
-        type: entry.type,
-        paymentId: entry.paymentId,
-        refundId: entry.refundId,
-        createdAt: entry.createdAt,
-      })),
-      page: safePage,
-      size: safeSize,
-      total,
+      transactionId,
+      customerUserId: customer.id,
+      customerWalletId,
     };
   }
 
@@ -455,6 +625,14 @@ export class AccountsWalletService {
     const repo = manager.getRepository(LedgerEntry);
     await repo.insert(entries);
   }
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') return true;
+  const driverError = (err as { driverError?: { code?: string } })?.driverError;
+  if (driverError?.code === '23505') return true;
+  return /duplicate key|unique/i.test(String((err as Error)?.message ?? err));
 }
 
 function moneyToCents(value: string): bigint {
