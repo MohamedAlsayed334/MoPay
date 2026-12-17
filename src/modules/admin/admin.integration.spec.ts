@@ -285,6 +285,60 @@ describeIfInfra('Admin config and verification API (integration, US-2/US-24)', (
     ).resolves.toBe('3.25');
   });
 
+  it('US-24: rejects fee rule edits that leave the rule type broken or the promotion window inverted', async () => {
+    const admin = await loginAs('+2010000000344', UserRole.ADMIN);
+    const fixedId = '00000000-0000-0000-0000-000000000201';
+    const tieredId = '00000000-0000-0000-0000-000000000204';
+    const promoId = '00000000-0000-0000-0000-000000000299';
+
+    await request(app.getHttpServer())
+      .patch(`/admin/fee-rules/${fixedId}`)
+      .set('Authorization', `Bearer ${admin.token}`)
+      .send({ fixedFee: null })
+      .expect(400);
+    await request(app.getHttpServer())
+      .patch(`/admin/fee-rules/${tieredId}`)
+      .set('Authorization', `Bearer ${admin.token}`)
+      .send({ tierFeeAbove: null })
+      .expect(400);
+
+    await dataSource.query(
+      `INSERT INTO "fee_rules" (
+        "id", "biller_service_id", "category", "rule_type",
+        "promotion_start", "promotion_end", "active"
+      ) VALUES ($1, $2, 'MOBILE', 'PROMOTION', now(), now() + interval '1 hour', true)`,
+      [promoId, '33333333-3333-3333-3333-333333333333'],
+    );
+    try {
+      await request(app.getHttpServer())
+        .patch(`/admin/fee-rules/${promoId}`)
+        .set('Authorization', `Bearer ${admin.token}`)
+        .send({ promotionEnd: new Date(Date.now() - 3600000).toISOString() })
+        .expect(400);
+      await request(app.getHttpServer())
+        .patch(`/admin/fee-rules/${promoId}`)
+        .set('Authorization', `Bearer ${admin.token}`)
+        .send({ promotionStart: null })
+        .expect(400);
+    } finally {
+      await dataSource.query('DELETE FROM "fee_rules" WHERE "id" = $1', [
+        promoId,
+      ]);
+    }
+
+    await expect(
+      fees.calculateFee({ category: 'ELECTRICITY', amount: '75.00' }),
+    ).resolves.toBe('2.50');
+    await expect(
+      fees.calculateFee({ category: 'INTERNET', amount: '200.00' }),
+    ).resolves.toBe('2.00');
+    const auditRows = await dataSource.query(
+      'SELECT "action" FROM "audit_logs" WHERE "action" = $1',
+      ['FEE_RULE_UPDATED'],
+    );
+    expect(auditRows).toHaveLength(0);
+  });
+
   it('US-2/US-24: customer and SUPPORT tokens get 403 on both admin routes', async () => {
     const admin = await loginAs('+2010000000334', UserRole.ADMIN);
     const customer = await loginAs('+2010000000335', UserRole.CUSTOMER);

@@ -8,7 +8,7 @@ import { DataSource } from 'typeorm';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
 import { assertNonNegativeMoney } from '../platform/money/money';
 import { isUuid } from '../platform/validation/uuid';
-import { FeeRule } from './fee-rule.entity';
+import { FeeRule, FeeRuleType } from './fee-rule.entity';
 
 export interface FeeRuleUpdateInput {
   fixedFee?: unknown;
@@ -38,6 +38,47 @@ const MONEY_FIELDS: MoneyField[] = [
   'tierFeeBelow',
   'tierFeeAbove',
 ];
+
+function assertRuleValid(rule: FeeRule): void {
+  switch (rule.ruleType) {
+    case FeeRuleType.FIXED:
+      if (rule.fixedFee === null) {
+        throw new BadRequestException('FIXED fee rule requires fixedFee');
+      }
+      break;
+    case FeeRuleType.PERCENT:
+      if (rule.percent === null) {
+        throw new BadRequestException('PERCENT fee rule requires percent');
+      }
+      break;
+    case FeeRuleType.TIERED:
+      if (
+        rule.tierThreshold === null ||
+        rule.tierFeeBelow === null ||
+        rule.tierFeeAbove === null
+      ) {
+        throw new BadRequestException(
+          'TIERED fee rule requires tierThreshold, tierFeeBelow and tierFeeAbove',
+        );
+      }
+      break;
+    case FeeRuleType.PROMOTION:
+      if (!rule.promotionStart || !rule.promotionEnd) {
+        throw new BadRequestException(
+          'PROMOTION fee rule requires promotionStart and promotionEnd',
+        );
+      }
+      if (
+        new Date(rule.promotionStart).getTime() >
+        new Date(rule.promotionEnd).getTime()
+      ) {
+        throw new BadRequestException(
+          'promotionStart must not be after promotionEnd',
+        );
+      }
+      break;
+  }
+}
 
 function parseNullableDate(value: unknown, field: string): Date | null {
   if (value === null) return null;
@@ -125,6 +166,7 @@ export class FeeRulesAdminService {
         oldValues[field] = rule[field];
       }
       Object.assign(rule, changes);
+      assertRuleValid(rule);
       await repo.save(rule);
 
       const newValues: Record<string, unknown> = {};
