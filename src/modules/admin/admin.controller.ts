@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -45,5 +46,11 @@ export class AdminController {
     @Param('userId') userId: string,
   ) {
     return this.admin.verifyUser(userId, request.user?.sub ?? null);
+  }
+
+  @Get('reports/daily-totals')
+  @Roles(UserRole.ADMIN)
+  dailyTotals(@Query('date') date: string) {
+    return this.admin.getDailyTotals(date);
   }
 }
