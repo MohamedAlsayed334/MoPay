@@ -22,6 +22,16 @@ import {
 import { LedgerBucket, LedgerEntry, LedgerEntryType } from './ledger-entry.entity';
 import { CARD_CLEARING_SYSTEM_CODE, Wallet, WalletKind } from './wallet.entity';
 
+/** Wallet has not enough available funds for the hold (US-31, HC4). */
+export class InsufficientFundsError extends BadRequestException {
+  readonly code = 'INSUFFICIENT_FUNDS';
+
+  constructor(message = 'Insufficient available funds') {
+    super({ code: 'INSUFFICIENT_FUNDS', message });
+    this.name = 'InsufficientFundsError';
+  }
+}
+
 interface MoneyMovementParams {
   actorUserId?: string | null;
   reason?: string;
@@ -32,6 +42,8 @@ export interface HoldParams extends MoneyMovementParams {
   amount: string;
   paymentId: string;
   transactionId: string;
+  /** Join the caller's transaction instead of opening a new one. */
+  entityManager?: EntityManager;
 }
 
 export interface ReleaseParams extends MoneyMovementParams {
@@ -403,45 +415,51 @@ export class AccountsWalletService {
   }
 
   async hold(params: HoldParams): Promise<void> {
+    assertPositiveMoney(params.amount);
+    if (params.entityManager) {
+      await this.applyHold(params.entityManager, params);
+      return;
+    }
+    await this.dataSource.transaction((manager) => this.applyHold(manager, params));
+  }
+
+  private async applyHold(manager: EntityManager, params: HoldParams): Promise<void> {
     const amount = assertPositiveMoney(params.amount);
+    await this.lockWalletRow(manager, params.walletId);
+    await this.assertNoDuplicateOperation(manager, params.paymentId, LedgerEntryType.HOLD);
 
-    await this.dataSource.transaction(async (manager) => {
-      await this.lockWalletRow(manager, params.walletId);
-      await this.assertNoDuplicateOperation(manager, params.paymentId, LedgerEntryType.HOLD);
+    const available = await this.getAvailableBalanceInTx(manager, params.walletId);
+    if (compareMoney(available, amount) < 0) {
+      throw new InsufficientFundsError();
+    }
 
-      const available = await this.getAvailableBalanceInTx(manager, params.walletId);
-      if (compareMoney(available, amount) < 0) {
-        throw new BadRequestException('Insufficient available funds');
-      }
-
-      await this.insertEntries(manager, [
-        {
-          transactionId: params.transactionId,
-          walletId: params.walletId,
-          bucket: LedgerBucket.AVAILABLE,
-          amount: negateMoney(amount),
-          type: LedgerEntryType.HOLD,
-          paymentId: params.paymentId,
-          refundId: null,
-        },
-        {
-          transactionId: params.transactionId,
-          walletId: params.walletId,
-          bucket: LedgerBucket.HELD,
-          amount: amount,
-          type: LedgerEntryType.HOLD,
-          paymentId: params.paymentId,
-          refundId: null,
-        },
-      ]);
-      await this.audit.record(manager, {
-        actorUserId: params.actorUserId ?? null,
-        action: 'WALLET_HOLD',
-        entityType: 'LedgerEntry',
-        entityId: params.transactionId,
-        reason: params.reason ?? 'hold funds before biller call',
-        details: { walletId: params.walletId, amount, paymentId: params.paymentId },
-      });
+    await this.insertEntries(manager, [
+      {
+        transactionId: params.transactionId,
+        walletId: params.walletId,
+        bucket: LedgerBucket.AVAILABLE,
+        amount: negateMoney(amount),
+        type: LedgerEntryType.HOLD,
+        paymentId: params.paymentId,
+        refundId: null,
+      },
+      {
+        transactionId: params.transactionId,
+        walletId: params.walletId,
+        bucket: LedgerBucket.HELD,
+        amount: amount,
+        type: LedgerEntryType.HOLD,
+        paymentId: params.paymentId,
+        refundId: null,
+      },
+    ]);
+    await this.audit.record(manager, {
+      actorUserId: params.actorUserId ?? null,
+      action: 'WALLET_HOLD',
+      entityType: 'LedgerEntry',
+      entityId: params.transactionId,
+      reason: params.reason ?? 'hold funds before biller call',
+      details: { walletId: params.walletId, amount, paymentId: params.paymentId },
     });
   }
 
