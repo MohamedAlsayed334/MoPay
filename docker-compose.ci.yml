@@ -9,6 +9,10 @@ services:
     build:
       args:
         NODE_IMAGE: public.ecr.aws/docker/library/node:24-alpine
+  worker:
+    build:
+      args:
+        NODE_IMAGE: public.ecr.aws/docker/library/node:24-alpine
   db:
     image: public.ecr.aws/docker/library/postgres:17-alpine
   redis:
