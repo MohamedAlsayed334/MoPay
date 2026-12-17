@@ -83,7 +83,7 @@ describeIfInfra('Outbox publisher + broker outage tolerance (integration, T16)',
     payments = app.get(PaymentProcessingService);
     wallets = app.get(AccountsWalletService);
     publisher = app.get(OutboxPublisherService);
-  });
+  }, 30000);
 
   afterAll(async () => {
     await app?.close();

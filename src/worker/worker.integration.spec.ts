@@ -92,7 +92,7 @@ describeIfDb('Worker runtime + idempotent inbox skeleton (integration, T16)', ()
     await app.init();
     dataSource = app.get(DataSource);
     worker = app.get(StreamWorkerService);
-  });
+  }, 30000);
 
   afterAll(async () => {
     await app?.close();
@@ -148,6 +148,10 @@ describeIfDb('Worker runtime + idempotent inbox skeleton (integration, T16)', ()
     );
     expect(notifRows).toHaveLength(1);
     expect(reconRows).toHaveLength(1);
+
+    // Worker runtime isolation (ADR-0001 / ADR-0003): no payment or wallet modules.
+    expect(() => app.get(PaymentProcessingService)).toThrow();
+    expect(() => app.get(AccountsWalletService)).toThrow();
   });
 });
 
@@ -186,7 +190,7 @@ describeIfFullInfra('Outbox to Redis Streams to Worker end-to-end (CI)', () => {
     wallets = monolith.get(AccountsWalletService);
     publisher = monolith.get(OutboxPublisherService);
     worker = workerApp.get(StreamWorkerService);
-  });
+  }, 30000);
 
   afterAll(async () => {
     await workerApp?.close();

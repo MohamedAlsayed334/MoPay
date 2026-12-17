@@ -43,7 +43,7 @@ describeIfInfra('Outbox event writes on payment transitions (integration, T16)',
     dataSource = app.get(DataSource);
     payments = app.get(PaymentProcessingService);
     wallets = app.get(AccountsWalletService);
-  });
+  }, 30000);
 
   afterAll(async () => {
     await app?.close();
