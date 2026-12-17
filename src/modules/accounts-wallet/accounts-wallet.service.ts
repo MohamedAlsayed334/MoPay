@@ -19,6 +19,7 @@ import {
   moneyToCents,
   normalizeMoney,
 } from '../platform/money/money';
+import { isUuid } from '../platform/validation/uuid';
 import { LedgerBucket, LedgerEntry, LedgerEntryType } from './ledger-entry.entity';
 import { CARD_CLEARING_SYSTEM_CODE, Wallet, WalletKind } from './wallet.entity';
 
@@ -185,7 +186,7 @@ export class AccountsWalletService {
     userId: string,
     actorUserId: string | null,
   ): Promise<{ userId: string; verificationLevel: VerificationLevel }> {
-    if (!UUID_PATTERN.test(userId)) {
+    if (!isUuid(userId)) {
       throw new NotFoundException('User not found');
     }
     return this.dataSource.transaction(async (manager) => {
@@ -199,6 +200,9 @@ export class AccountsWalletService {
       }
       if (user.role !== UserRole.CUSTOMER) {
         throw new BadRequestException('Only customers can be verified');
+      }
+      if (user.verificationLevel === VerificationLevel.VERIFIED) {
+        return { userId: user.id, verificationLevel: user.verificationLevel };
       }
 
       const previousVerificationLevel = user.verificationLevel;
@@ -695,9 +699,6 @@ export class AccountsWalletService {
     await repo.insert(entries);
   }
 }
-
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isUniqueViolation(err: unknown): boolean {
   const code = (err as { code?: string })?.code;
