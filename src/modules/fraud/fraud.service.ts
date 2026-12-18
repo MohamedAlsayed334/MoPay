@@ -82,13 +82,14 @@ export class FraudService {
     history: FraudHistoryPort,
     now: Date,
   ): Promise<FraudDecision> {
-    const limits = await this.resolveLimits(params);
+    const limits = await this.resolveLimits(params, manager);
     const activeBlock = await this.findActiveBlock(manager, params.userId, now);
     // D-2: daily totals reset at midnight Africa/Cairo; D-1 counts only
     // in-flight and completed payments (the history port filters states).
     const usedToday = await history.dailyBillTotal(
       params.userId,
       startOfCairoDay(now),
+      manager,
     );
     // D-4: every new attempt counts, including rejected ones; replays with
     // the same idempotency key never create a payment row, and the current
@@ -99,6 +100,7 @@ export class FraudService {
             params.userId,
             new Date(now.getTime() - limits.velocityWindowSeconds * 1000),
             params.paymentId,
+            manager,
           )
         : 0;
 
@@ -113,7 +115,10 @@ export class FraudService {
     return this.chain.handle(context);
   }
 
-  private async resolveLimits(params: FraudCheckParams): Promise<FraudLimits> {
+  private async resolveLimits(
+    params: FraudCheckParams,
+    manager?: EntityManager,
+  ): Promise<FraudLimits> {
     // D-8: agents have their own daily limit and velocity setting.
     const dailyLimitKey =
       params.role === UserRole.AGENT
@@ -126,12 +131,18 @@ export class FraudService {
         ? 'velocity_max_attempts_agent'
         : 'velocity_max_attempts';
     return {
-      minAmountCents: await this.configMoneyCents('min_amount'),
-      maxAmountCents: await this.configMoneyCents('max_amount'),
-      dailyLimitCents: await this.configMoneyCents(dailyLimitKey),
-      velocityMaxAttempts: await this.configInteger(velocityKey),
-      velocityWindowSeconds: await this.configInteger('velocity_window_seconds'),
-      velocityBlockSeconds: await this.configInteger('velocity_block_seconds'),
+      minAmountCents: await this.configMoneyCents('min_amount', manager),
+      maxAmountCents: await this.configMoneyCents('max_amount', manager),
+      dailyLimitCents: await this.configMoneyCents(dailyLimitKey, manager),
+      velocityMaxAttempts: await this.configInteger(velocityKey, manager),
+      velocityWindowSeconds: await this.configInteger(
+        'velocity_window_seconds',
+        manager,
+      ),
+      velocityBlockSeconds: await this.configInteger(
+        'velocity_block_seconds',
+        manager,
+      ),
     };
   }
 
@@ -255,18 +266,27 @@ export class FraudService {
     return repo.save(repo.create(params));
   }
 
-  private async configValue(key: string): Promise<string> {
-    const raw = await this.config.get(key);
+  private async configValue(
+    key: string,
+    manager?: EntityManager,
+  ): Promise<string> {
+    const raw = await this.config.get(key, manager);
     const value = raw?.trim();
     return value && value.length > 0 ? value : CONFIG_DEFAULTS[key];
   }
 
-  private async configMoneyCents(key: string): Promise<bigint> {
-    return moneyToCents(await this.configValue(key));
+  private async configMoneyCents(
+    key: string,
+    manager?: EntityManager,
+  ): Promise<bigint> {
+    return moneyToCents(await this.configValue(key, manager));
   }
 
-  private async configInteger(key: string): Promise<number> {
-    const raw = await this.configValue(key);
+  private async configInteger(
+    key: string,
+    manager?: EntityManager,
+  ): Promise<number> {
+    const raw = await this.configValue(key, manager);
     if (!/^\d+$/.test(raw)) {
       return Number(CONFIG_DEFAULTS[key]);
     }

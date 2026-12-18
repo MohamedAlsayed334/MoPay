@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import {
   FraudHistoryPort,
 } from '../fraud/fraud-history.port';
@@ -26,8 +26,12 @@ export class PaymentFraudHistoryAdapter implements FraudHistoryPort {
     private readonly payments: Repository<Payment>,
   ) {}
 
-  async dailyBillTotal(userId: string, dayStart: Date): Promise<string> {
-    const row = await this.payments
+  async dailyBillTotal(
+    userId: string,
+    dayStart: Date,
+    manager?: EntityManager,
+  ): Promise<string> {
+    const row = await (manager?.getRepository(Payment) ?? this.payments)
       .createQueryBuilder('payment')
       .select('COALESCE(SUM(payment.amount), 0)', 'total')
       .where('payment.initiated_by_user_id = :userId', { userId })
@@ -43,8 +47,9 @@ export class PaymentFraudHistoryAdapter implements FraudHistoryPort {
     userId: string,
     since: Date,
     excludePaymentId: string,
+    manager?: EntityManager,
   ): Promise<number> {
-    return this.payments
+    return (manager?.getRepository(Payment) ?? this.payments)
       .createQueryBuilder('payment')
       .where('payment.initiated_by_user_id = :userId', { userId })
       .andWhere('payment.created_at >= :since', { since })
