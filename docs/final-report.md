@@ -326,6 +326,5 @@ with fix`. (This report-update interaction adds 1 more row at the bottom of
 - **Infrastructure:** one Postgres instance is a single point of failure; module table
   ownership is enforced by lint and tests, not separate database roles. Leader election for
   pollers is also a follow-up at larger scale.
-- **Prompt log:** one row (`T02`) contains an unescaped pipe character; the verdict column
-  contains free text, so counts in section 7 are based on row inspection rather than a
-  strict schema.
+- **Prompt log:** the verdict column contains free text, so counts in section 7 are based on
+  row inspection rather than a strict schema.
