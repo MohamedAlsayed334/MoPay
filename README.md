@@ -28,7 +28,8 @@ curl http://localhost:3000/health
 
 Expected response: `{ "status": "ok" }`.
 
-Stop with `docker compose down`.
+Stop with `docker compose down`. For the main-branch deploy job, health check
+and rollback steps, see [docs/deploy-runbook.md](docs/deploy-runbook.md).
 
 ## Without Docker
 

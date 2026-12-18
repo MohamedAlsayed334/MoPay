@@ -73,3 +73,38 @@ jobs:
       - name: Tear down compose
         if: always()
         run: docker compose down -v
+
+  deploy:
+    name: deploy (main)
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgres://mopay:change_me_dev_only@localhost:5432/mopay
+      REDIS_URL: redis://localhost:6379
+      NODE_ENV: production
+      # Same ECR mirrors as the build job for every docker compose call.
+      COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
+      HEALTH_TIMEOUT_S: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The rollback step needs the commit that preceded this push.
+          fetch-depth: 0
+      - name: Verify deploy and rollback script
+        run: ./scripts/deploy-local.sh selftest
+      - name: Deploy full stack locally
+        id: deploy
+        run: ./scripts/deploy-local.sh deploy
+      - name: Roll back to the previous commit if deploy failed
+        if: failure() && steps.deploy.outcome == 'failure'
+        run: |
+          before="${{ github.event.before }}"
+          if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+            echo "No previous commit available for rollback" >&2
+            exit 1
+          fi
+          ./scripts/deploy-local.sh rollback "$before"
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
