@@ -20,6 +20,7 @@ export enum LedgerEntryType {
   SETTLEMENT = 'SETTLEMENT',
   COMMISSION = 'COMMISSION',
   CREDIT = 'CREDIT',
+  REFUND = 'REFUND',
 }
 
 @Entity('ledger_entries')

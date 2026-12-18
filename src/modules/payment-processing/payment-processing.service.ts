@@ -20,6 +20,11 @@ import {
   InsufficientFundsError,
 } from '../accounts-wallet/accounts-wallet.service';
 import {
+  REFUND_PORT,
+  RefundPort,
+  RefundView,
+} from '../accounts-wallet/refund.port';
+import {
   BILLER_CLEARING_SYSTEM_CODE,
   FEE_INCOME_SYSTEM_CODE,
 } from '../accounts-wallet/wallet.entity';
@@ -214,6 +219,8 @@ export class PaymentProcessingService {
     @InjectRepository(Inquiry)
     private readonly inquiries: Repository<Inquiry>,
     private readonly wallets: AccountsWalletService,
+    @Inject(REFUND_PORT)
+    private readonly refunds: RefundPort,
     private readonly billerCatalog: BillerCatalogService,
     private readonly gateways: BillerGatewayFactory,
     private readonly paymentAttempts: PaymentAttemptService,
@@ -624,6 +631,36 @@ export class PaymentProcessingService {
       await this.settleCompletedPayment(manager, applied.payment);
     }
     return applied;
+  }
+
+  /**
+   * US-27: a payer requests a refund of their own Completed payment. Payment
+   * Processing validates the payment and calls the Accounts & Wallet refund
+   * port; AW owns the Refund record and all money movement (ADR-0003).
+   */
+  async requestRefund(
+    reference: string,
+    requesterUserId: string,
+    reason?: string | null,
+  ): Promise<RefundView> {
+    const payment = await this.payments.findOne({
+      where: { reference: String(reference ?? '').trim() },
+    });
+    if (!payment || payment.initiatedByUserId !== requesterUserId) {
+      throw new NotFoundException('Payment not found');
+    }
+    if (payment.state !== PaymentState.Completed) {
+      throw new BadRequestException(
+        `Cannot refund a payment in state ${payment.state}; only Completed payments can be refunded`,
+      );
+    }
+    return this.refunds.requestRefund({
+      paymentId: payment.id,
+      requestedByUserId: requesterUserId,
+      amount: payment.amount,
+      fee: payment.fee,
+      reason,
+    });
   }
 
   /**
