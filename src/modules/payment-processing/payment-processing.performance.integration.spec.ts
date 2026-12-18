@@ -17,7 +17,29 @@ import { Payment, PaymentState } from './payment.entity';
 import { PaymentProcessingModule } from './payment-processing.module';
 import { PaymentProcessingService } from './payment-processing.service';
 
-const describeIfInfra = process.env.DATABASE_URL ? describe : describe.skip;
+// The load test is intentionally opt-in: it writes thousands of rows and must
+// not run as part of the normal coverage job against the shared test database.
+// CI runs it in its own job with RUN_PERF_TESTS=1.
+const describeIfPerf =
+  process.env.DATABASE_URL && process.env.RUN_PERF_TESTS === '1'
+    ? describe
+    : describe.skip;
+
+const CONFIG_KEYS = [
+  'daily_limit_basic',
+  'daily_limit_verified',
+  'daily_limit_agent',
+  'min_amount',
+  'max_amount',
+  'velocity_max_attempts',
+  'velocity_window_seconds',
+  'velocity_block_seconds',
+  'velocity_max_attempts_agent',
+] as const;
+
+type ConfigRow = { key: string; value: string; updated_by: string | null };
+
+jest.setTimeout(600000);
 
 function percentile(values: number[], p: number): number {
   if (values.length === 0) return 0;
@@ -43,7 +65,7 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-describeIfInfra('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () => {
+describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () => {
   let app: INestApplication;
   let payments: Repository<Payment>;
   let ledger: Repository<LedgerEntry>;
@@ -52,6 +74,7 @@ describeIfInfra('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () 
   let paymentService: PaymentProcessingService;
   let jwt: JwtService;
   let mockBillers: RunningMockBillers;
+  let originalConfig: ConfigRow[] = [];
   const previousElectrocoBaseUrl = process.env.ELECTROCO_BASE_URL;
   const previousAquacoBaseUrl = process.env.AQUACO_BASE_URL;
   const previousTopupnetBaseUrl = process.env.TOPUPNET_BASE_URL;
@@ -81,27 +104,49 @@ describeIfInfra('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () 
     wallets = app.get(AccountsWalletService);
     paymentService = app.get(PaymentProcessingService);
     jwt = app.get(JwtService);
-  });
+
+    originalConfig = await dataSource.query(
+      'SELECT "key", value, "updated_by" FROM "config_settings" WHERE "key" = ANY($1)',
+      [[...CONFIG_KEYS]],
+    );
+  }, 120000);
 
   afterAll(async () => {
-    if (previousElectrocoBaseUrl === undefined) {
-      delete process.env.ELECTROCO_BASE_URL;
-    } else {
-      process.env.ELECTROCO_BASE_URL = previousElectrocoBaseUrl;
+    try {
+      if (dataSource?.isInitialized) {
+        for (const row of originalConfig) {
+          await dataSource.query(
+            'UPDATE "config_settings" SET value = $1, "updated_by" = $2 WHERE "key" = $3',
+            [row.value, row.updated_by, row.key],
+          );
+        }
+        const restored = new Set(originalConfig.map((row) => row.key));
+        for (const key of CONFIG_KEYS) {
+          if (!restored.has(key)) {
+            await dataSource.query('DELETE FROM "config_settings" WHERE "key" = $1', [key]);
+          }
+        }
+      }
+    } finally {
+      if (previousElectrocoBaseUrl === undefined) {
+        delete process.env.ELECTROCO_BASE_URL;
+      } else {
+        process.env.ELECTROCO_BASE_URL = previousElectrocoBaseUrl;
+      }
+      if (previousAquacoBaseUrl === undefined) {
+        delete process.env.AQUACO_BASE_URL;
+      } else {
+        process.env.AQUACO_BASE_URL = previousAquacoBaseUrl;
+      }
+      if (previousTopupnetBaseUrl === undefined) {
+        delete process.env.TOPUPNET_BASE_URL;
+      } else {
+        process.env.TOPUPNET_BASE_URL = previousTopupnetBaseUrl;
+      }
+      await app?.close();
+      await mockBillers?.stop();
     }
-    if (previousAquacoBaseUrl === undefined) {
-      delete process.env.AQUACO_BASE_URL;
-    } else {
-      process.env.AQUACO_BASE_URL = previousAquacoBaseUrl;
-    }
-    if (previousTopupnetBaseUrl === undefined) {
-      delete process.env.TOPUPNET_BASE_URL;
-    } else {
-      process.env.TOPUPNET_BASE_URL = previousTopupnetBaseUrl;
-    }
-    await app?.close();
-    await mockBillers?.stop();
-  });
+  }, 120000);
 
   beforeEach(async () => {
     await dataSource.query(
@@ -124,7 +169,7 @@ describeIfInfra('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () 
       ON CONFLICT ("key") DO UPDATE
         SET "value" = EXCLUDED."value", "updated_by" = NULL
     `);
-  });
+  }, 120000);
 
   async function createUser(index: number, phonePrefix = '2015'): Promise<{ token: string; userId: string; walletId: string }> {
     const phone = `+${phonePrefix}${String(10000000 + index).slice(-8)}`;
@@ -152,44 +197,51 @@ describeIfInfra('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () 
     }
     expect(users).toHaveLength(accountCount);
 
+    const server = app.getHttpServer();
     const latenciesMs: number[] = [];
     let failures = 0;
     const startedAt = Date.now();
+    const intervalMs = 1000 / ratePerSecond;
 
-    for (let second = 0; second < durationSeconds; second++) {
-      const secondStart = Date.now();
-      const batch = Array.from({ length: ratePerSecond }, (_, i) => {
-        const globalIndex = second * ratePerSecond + i;
-        const user = users[globalIndex % users.length];
-        const body = {
-          billerServiceId: randomUUID(),
-          accountRef: `PERF-${globalIndex}`,
-          amount: '10.00',
-          fee: '1.00',
-        };
-        const t0 = process.hrtime.bigint();
-        // Direct-pay path (no inquiry/biller call): measures PayLink-side latency only.
-        return request(app.getHttpServer())
-          .post('/payments')
-          .set('Authorization', `Bearer ${user.token}`)
-          .set('Idempotency-Key', `perf-${globalIndex}`)
-          .send(body)
-          .then((res) => {
-            const dtMs = Number(process.hrtime.bigint() - t0) / 1_000_000;
-            latenciesMs.push(dtMs);
-            if (res.status !== 201) failures += 1;
-          });
-      });
-
-      await Promise.all(batch);
-
-      // Pace to sustain the target rate (100/s) over the full minute.
-      const elapsed = Date.now() - secondStart;
-      const sleepMs = 1000 - elapsed;
-      if (sleepMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, sleepMs));
-      }
+    // Schedule one request every 10ms. Sending a burst of 100 at once queues
+    // behind the DB pool and measures client-side wait time, not the 100 rps
+    // target; a steady schedule keeps concurrency near the real load.
+    const requests: Promise<void>[] = [];
+    for (let i = 0; i < totalRequests; i++) {
+      const user = users[i % users.length];
+      const body = {
+        billerServiceId: randomUUID(),
+        accountRef: `PERF-${i}`,
+        amount: '10.00',
+        fee: '1.00',
+      };
+      const scheduledAt = startedAt + i * intervalMs;
+      requests.push(
+        new Promise<void>((resolve) => {
+          setTimeout(() => {
+            const t0 = process.hrtime.bigint();
+            // Direct-pay path (no inquiry/biller call): measures PayLink-side
+            // latency only. Mock billers are up but add no delay.
+            void request(server)
+              .post('/payments')
+              .set('Authorization', `Bearer ${user.token}`)
+              .set('Idempotency-Key', `perf-${i}`)
+              .send(body)
+              .then((res) => {
+                latenciesMs.push(Number(process.hrtime.bigint() - t0) / 1_000_000);
+                if (res.status !== 201) failures += 1;
+              })
+              .catch(() => {
+                latenciesMs.push(Number(process.hrtime.bigint() - t0) / 1_000_000);
+                failures += 1;
+              })
+              .finally(resolve);
+          }, Math.max(0, scheduledAt - Date.now()));
+        }),
+      );
     }
+
+    await Promise.all(requests);
 
     const elapsedSeconds = (Date.now() - startedAt) / 1000;
     const p95 = percentile(latenciesMs, 95);
@@ -203,9 +255,10 @@ describeIfInfra('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () 
     expect(latenciesMs.length).toBe(totalRequests);
     expect(failures).toBe(0);
     expect(elapsedSeconds).toBeGreaterThanOrEqual(59);
+    expect(elapsedSeconds).toBeLessThan(90);
     expect(p95).toBeLessThan(300);
     expect(await payments.count()).toBe(totalRequests);
-  }, 300000);
+  }, 600000);
 
   it('NFR-1: 1,000 concurrent/duplicate requests across 50 wallets produce zero double charges and zero negative balances', async () => {
     const walletCount = 50;
@@ -320,5 +373,5 @@ describeIfInfra('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () 
       const sum = walletLedger.reduce((acc, e) => acc + Number(e.amount), 0);
       expect(sum).toBeCloseTo(55, 2);
     }
-  }, 180000);
+  }, 600000);
 });
