@@ -1,7 +1,9 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PaymentProcessingService } from './payment-processing.service';
 
-const DEFAULT_POLL_MS = 0;
+// Enabled by default so due Unknown payments are re-queried in every
+// deployment. Set PAYMENT_REQUERY_POLL_MS=0 to disable the poller.
+const DEFAULT_POLL_MS = 60_000;
 
 @Injectable()
 export class PaymentRequeryPoller implements OnModuleInit, OnModuleDestroy {

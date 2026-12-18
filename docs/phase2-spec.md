@@ -25,7 +25,7 @@ Built in-process first (same code, no worker container), then run consumers as t
 
 - `Payment Processing` orchestrates: Biller Catalog (service lookup), Fraud Checks (rule chain), Fees & Commissions (fee/commission), Accounts & Wallet (hold/settle/release/credit/refund command, contact), Biller Integration (`BillerGateway`).
 - `ApplyBillerResult` (PP use case, idempotent) is the only entry point for: live biller response, TopUpNet callback, DB-scheduled re-query result, reconciliation resolution. It locks the payment row, ignores terminal/duplicate outcomes, and performs allowed transitions.
-- Re-queries are scheduled by PP via `payments.next_requery_at` and `payments.requery_count` (1, 5, 15 min; D-11/US-13). A PP poller claims due rows and calls the gateway then `ApplyBillerResult`. Never via broker. Delays are configurable and time is read through an injectable clock so time-based tests can advance deterministically.
+- Re-queries are scheduled by PP via `payments.next_requery_at` and `payments.requery_count` (1, 5, 15 min; D-11/US-13). A PP poller claims due rows and calls the gateway then `ApplyBillerResult`. Never via broker. Delays are configurable and time is read through an injectable clock so time-based tests can advance deterministically. A re-query that the biller refuses becomes `Failed` and then auto-refunds to `Refunded` (US-32/HC3), the same as a live refusal.
 
 ### Asynchronous (outbox → Redis Streams)
 
