@@ -219,6 +219,7 @@ describeIfFullInfra('Outbox to Redis Streams to Worker end-to-end (CI)', () => {
       fee: '2.50',
       total: '152.50',
     });
+    await payments.transition(payment.id, { to: PaymentState.FundsHeld });
     await payments.transition(payment.id, { to: PaymentState.SentToBiller });
 
     const pubResult = await publisher.publishPendingBatch(10);
