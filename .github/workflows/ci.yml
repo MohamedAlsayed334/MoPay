@@ -55,8 +55,7 @@ jobs:
           docker compose logs
           exit 1
       - name: Check OpenAPI endpoint
-        run: |
-          curl -sf http://localhost:3000/api-json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(!d.openapi || !d.paths || !d.paths['/health']) { console.error('OpenAPI missing /health'); process.exit(1); } console.log('OpenAPI OK', d.openapi);"
+        run: curl -sf http://localhost:3000/api-json | node scripts/check-openapi.js
       - run: docker compose config -q
       - name: Run tests with coverage (fails below 70% domain line coverage)
         run: npm run test:cov
