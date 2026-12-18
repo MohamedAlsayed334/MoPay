@@ -25,6 +25,9 @@ import { SETTLEMENT_PORT } from './settlement.port';
           ),
           electrocoApiVersion:
             config.get<string>('ELECTROCO_API_VERSION') ?? 'v1',
+          electrocoHmacSecret:
+            config.get<string>('ELECTROCO_HMAC_SECRET') ??
+            'dev-electroco-secret',
           aquacoBaseUrl:
             config.get<string>('AQUACO_BASE_URL') ?? 'http://localhost:4000',
           aquacoTimeoutMs: Number(

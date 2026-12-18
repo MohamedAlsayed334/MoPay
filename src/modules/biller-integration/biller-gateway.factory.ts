@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { BillerGateway } from './biller-gateway';
 import { AquaCoAdapter } from './aquaco/aquaco.adapter';
 import { ElectroCoV1Adapter } from './electroco/electroco-v1.adapter';
+import { ElectroCoV2Adapter } from './electroco/electroco-v2.adapter';
 import { TopUpNetAdapter } from './topupnet/topupnet.adapter';
 
 export interface BillerGatewayFactoryOptions {
@@ -10,6 +11,7 @@ export interface BillerGatewayFactoryOptions {
   electrocoTimeoutMs?: number;
   aquacoTimeoutMs?: number;
   electrocoApiVersion?: string;
+  electrocoHmacSecret?: string;
   topupnetBaseUrl?: string;
   topupnetTimeoutMs?: number;
   topupnetCallbackUrl?: string;
@@ -35,6 +37,13 @@ export class BillerGatewayFactory {
         return new ElectroCoV1Adapter({
           baseUrl: this.options.electrocoBaseUrl,
           timeoutMs: this.options.electrocoTimeoutMs,
+        });
+      }
+      if (version === 'v2') {
+        return new ElectroCoV2Adapter({
+          baseUrl: this.options.electrocoBaseUrl,
+          timeoutMs: this.options.electrocoTimeoutMs,
+          hmacSecret: this.options.electrocoHmacSecret,
         });
       }
       throw new BadRequestException(
