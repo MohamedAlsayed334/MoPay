@@ -10,6 +10,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change_me_dev_only_jwt_secret}
       ELECTROCO_BASE_URL: ${ELECTROCO_BASE_URL:-http://mocks:4000}
       ELECTROCO_API_VERSION: ${ELECTROCO_API_VERSION:-v1}
+      ELECTROCO_HMAC_SECRET: ${ELECTROCO_HMAC_SECRET:-dev-electroco-secret}
       ELECTROCO_TIMEOUT_MS: ${ELECTROCO_TIMEOUT_MS:-10000}
       AQUACO_BASE_URL: ${AQUACO_BASE_URL:-http://mocks:4000}
       AQUACO_TIMEOUT_MS: ${AQUACO_TIMEOUT_MS:-10000}
@@ -37,6 +38,7 @@ services:
         NODE_IMAGE: ${NODE_IMAGE:-node:24-alpine}
     environment:
       PORT: 4000
+      ELECTROCO_HMAC_SECRET: ${ELECTROCO_HMAC_SECRET:-dev-electroco-secret}
       TOPUPNET_CALLBACK_DELAY_MS: ${TOPUPNET_CALLBACK_DELAY_MS:-1000}
     ports:
       - "${MOCKS_PORT:-4000}:4000"
