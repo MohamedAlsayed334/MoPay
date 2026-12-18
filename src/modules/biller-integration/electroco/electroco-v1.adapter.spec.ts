@@ -97,7 +97,9 @@ describe('ElectroCo v1 adapter + factory (issue #20, US-8/US-9)', () => {
   it('Factory: returns the ElectroCo v1 adapter for the ELECTROCO biller code', () => {
     const factory = new BillerGatewayFactory({
       electrocoBaseUrl: baseUrl,
+      aquacoBaseUrl: baseUrl,
       electrocoTimeoutMs: 1000,
+      aquacoTimeoutMs: 1000,
       electrocoApiVersion: 'v1',
     });
     const gateway = factory.forBiller('electroco');
@@ -109,15 +111,19 @@ describe('ElectroCo v1 adapter + factory (issue #20, US-8/US-9)', () => {
     expect(() =>
       new BillerGatewayFactory({
         electrocoBaseUrl: baseUrl,
+        aquacoBaseUrl: baseUrl,
         electrocoTimeoutMs: 1000,
+        aquacoTimeoutMs: 1000,
         electrocoApiVersion: 'v1',
-      }).forBiller('AQUACO'),
+      }).forBiller('TOPUPNET'),
     ).toThrow(/unsupported biller/i);
 
     expect(() =>
       new BillerGatewayFactory({
         electrocoBaseUrl: baseUrl,
+        aquacoBaseUrl: baseUrl,
         electrocoTimeoutMs: 1000,
+        aquacoTimeoutMs: 1000,
         electrocoApiVersion: 'v9',
       }).forBiller('ELECTROCO'),
     ).toThrow(/unsupported electroco api version/i);

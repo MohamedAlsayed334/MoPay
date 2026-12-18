@@ -56,16 +56,18 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
   let paymentService: PaymentProcessingService;
   let mockServer: Server;
   const previousBaseUrl = process.env.ELECTROCO_BASE_URL;
+  const previousAquaCoBaseUrl = process.env.AQUACO_BASE_URL;
 
   beforeAll(async () => {
     const mockUrl = pathToFileURL(
       path.resolve(__dirname, '../../../mocks/server.js'),
     ).href;
     const { createMockServer } = await importNative(mockUrl);
-    mockServer = createMockServer();
+    mockServer = createMockServer({ aquacoDelayMs: 0 });
     await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
     const address = mockServer.address() as AddressInfo;
     process.env.ELECTROCO_BASE_URL = `http://127.0.0.1:${address.port}`;
+    process.env.AQUACO_BASE_URL = `http://127.0.0.1:${address.port}`;
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [
@@ -99,6 +101,11 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
       delete process.env.ELECTROCO_BASE_URL;
     } else {
       process.env.ELECTROCO_BASE_URL = previousBaseUrl;
+    }
+    if (previousAquaCoBaseUrl === undefined) {
+      delete process.env.AQUACO_BASE_URL;
+    } else {
+      process.env.AQUACO_BASE_URL = previousAquaCoBaseUrl;
     }
     await app?.close();
     mockServer.closeAllConnections?.();
@@ -263,6 +270,89 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
       outcome: AttemptOutcome.CONFIRMED,
     });
     expect(typeof attemptRows[0].durationMs).toBe('number');
+  });
+
+  async function createAquaCoService(): Promise<string> {
+    const biller = await catalogService.createBiller({
+      name: 'AquaCo',
+      code: 'AQUACO',
+    });
+    const service = await catalogService.createService(biller.id, {
+      name: 'Water bill',
+      code: 'WATER',
+      category: 'WATER',
+      requiredFields: ['accountNumber'],
+    });
+    return service.id;
+  }
+
+  it('US-15/US-32/HC3: an AquaCo refusal maps the reason, releases the hold and ends Refunded', async () => {
+    const user = await registerFundedUser('1000.00');
+    const billerServiceId = await createAquaCoService();
+
+    const inquiry = await request(app.getHttpServer())
+      .post('/inquiries')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({ billerServiceId, accountRef: 'WATER-REFUSE' })
+      .expect(201);
+    expect(inquiry.body).toMatchObject({
+      amount: '180.00',
+      fee: '2.50',
+      total: '182.50',
+    });
+
+    const paid = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${user.token}`)
+      .set('Idempotency-Key', 'aquaco-refuse-001')
+      .send({ inquiryId: inquiry.body.id })
+      .expect(201);
+
+    expect(paid.body.state).toBe(PaymentState.Refunded);
+    expect(paid.body.reason).toBe('ACCOUNT_REFUSED');
+
+    const payment = await payments.findOneByOrFail({
+      reference: paid.body.reference,
+    });
+    const paymentEvents = await events.find({
+      where: { paymentId: payment.id },
+      order: { createdAt: 'ASC' },
+    });
+    expect(paymentEvents.map((e) => e.toState)).toEqual([
+      PaymentState.FundsHeld,
+      PaymentState.SentToBiller,
+      PaymentState.Failed,
+      PaymentState.Refunded,
+    ]);
+    expect(
+      paymentEvents.find((e) => e.toState === PaymentState.Failed)?.reason,
+    ).toBe('ACCOUNT_REFUSED');
+
+    expect(await walletService.getBalance(user.walletId)).toEqual({
+      available: '1000.00',
+      held: '0.00',
+    });
+
+    const paymentLedger = await ledger.find({ where: { paymentId: payment.id } });
+    expect(paymentLedger.map((entry) => entry.type).sort()).toEqual([
+      'HOLD',
+      'HOLD',
+      'RELEASE',
+      'RELEASE',
+    ]);
+    const sum = await dataSource.query(
+      'SELECT COALESCE(SUM(amount), 0) AS sum FROM ledger_entries WHERE payment_id = $1',
+      [payment.id],
+    );
+    expect(sum[0].sum).toBe('0.00');
+
+    const attemptRows = await attempts.find({ where: { paymentId: payment.id } });
+    expect(attemptRows).toHaveLength(1);
+    expect(attemptRows[0]).toMatchObject({
+      attemptType: AttemptType.SEND,
+      outcome: AttemptOutcome.REFUSED,
+      billerErrorCode: 'ACCOUNT_REFUSED',
+    });
   });
 
   it('US-6: paying with an inquiry for a disabled biller is refused with BILLER_DISABLED and creates no payment', async () => {
