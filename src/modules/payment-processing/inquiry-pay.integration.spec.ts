@@ -11,6 +11,7 @@ import { AuthModule } from '../auth/auth.module';
 import { BillerCatalogModule } from '../biller-catalog/biller-catalog.module';
 import { BillerCatalogService } from '../biller-catalog/biller-catalog.service';
 import { BillerIntegrationModule } from '../biller-integration/biller-integration.module';
+import { BillerGatewayFactory } from '../biller-integration/biller-gateway.factory';
 import {
   AttemptOutcome,
   AttemptType,
@@ -46,6 +47,7 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
   let walletService: AccountsWalletService;
   let catalogService: BillerCatalogService;
   let paymentService: PaymentProcessingService;
+  let gatewayFactory: BillerGatewayFactory;
   let mockBillers: RunningMockBillers;
   const previousBaseUrl = process.env.ELECTROCO_BASE_URL;
   const previousAquaCoBaseUrl = process.env.AQUACO_BASE_URL;
@@ -80,6 +82,7 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
     walletService = app.get(AccountsWalletService);
     catalogService = app.get(BillerCatalogService);
     paymentService = app.get(PaymentProcessingService);
+    gatewayFactory = app.get(BillerGatewayFactory);
   });
 
   afterAll(async () => {
@@ -338,6 +341,88 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
       outcome: AttemptOutcome.REFUSED,
       billerErrorCode: 'ACCOUNT_REFUSED',
     });
+  });
+
+  it('US-15/HC3: an AquaCo above-bill refusal maps AMOUNT_ABOVE_BILL and ends Failed then Refunded', async () => {
+    const user = await registerFundedUser('1000.00');
+    const billerServiceId = await createAquaCoService();
+
+    const created = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${user.token}`)
+      .set('Idempotency-Key', 'aquaco-above-bill-001')
+      .send({
+        billerServiceId,
+        accountRef: 'WATER-001',
+        amount: '200.00',
+        fee: '2.50',
+      })
+      .expect(201);
+    expect(created.body.state).toBe(PaymentState.Initiated);
+
+    const held = await paymentService.holdForPayment(created.body.id);
+    expect(held.state).toBe(PaymentState.FundsHeld);
+
+    const sent = await paymentService.transition(held.id, {
+      to: PaymentState.SentToBiller,
+      actorUserId: user.userId,
+      reason: 'send to AquaCo',
+    });
+    expect(sent.state).toBe(PaymentState.SentToBiller);
+
+    const gateway = gatewayFactory.forBiller('AQUACO');
+    const outcome = await gateway.pay({
+      reference: sent.reference,
+      accountRef: 'WATER-001',
+      amount: '200.00',
+    });
+    expect(outcome).toEqual({ outcome: 'REFUSED', reason: 'AMOUNT_ABOVE_BILL' });
+    if (outcome.outcome !== 'REFUSED') {
+      throw new Error(`expected REFUSED outcome, got ${outcome.outcome}`);
+    }
+
+    const applied = await paymentService.applyBillerResult({
+      reference: sent.reference,
+      outcome: outcome.outcome,
+      reason: outcome.reason,
+      actorUserId: user.userId,
+    });
+
+    expect(applied.applied).toBe(true);
+    expect(applied.payment.state).toBe(PaymentState.Refunded);
+    expect(applied.payment.reason).toBe('AMOUNT_ABOVE_BILL');
+
+    const paymentEvents = await events.find({
+      where: { paymentId: sent.id },
+      order: { createdAt: 'ASC' },
+    });
+    expect(paymentEvents.map((e) => e.toState)).toEqual([
+      PaymentState.FundsHeld,
+      PaymentState.SentToBiller,
+      PaymentState.Failed,
+      PaymentState.Refunded,
+    ]);
+    expect(
+      paymentEvents.find((e) => e.toState === PaymentState.Failed)?.reason,
+    ).toBe('AMOUNT_ABOVE_BILL');
+
+    expect(await walletService.getBalance(user.walletId)).toEqual({
+      available: '1000.00',
+      held: '0.00',
+    });
+
+    const paymentLedger = await ledger.find({ where: { paymentId: sent.id } });
+    expect(paymentLedger.map((entry) => entry.type).sort()).toEqual([
+      'HOLD',
+      'HOLD',
+      'RELEASE',
+      'RELEASE',
+    ]);
+    const sum = await dataSource.query(
+      'SELECT COALESCE(SUM(amount), 0) AS sum FROM ledger_entries WHERE payment_id = $1',
+      [sent.id],
+    );
+    expect(sum[0].sum).toBe('0.00');
   });
 
   it('US-6: paying with an inquiry for a disabled biller is refused with BILLER_DISABLED and creates no payment', async () => {

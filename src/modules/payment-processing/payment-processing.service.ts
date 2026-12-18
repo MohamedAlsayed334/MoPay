@@ -746,7 +746,11 @@ export class PaymentProcessingService {
       reason: `release hold after biller refusal: ${params.reason ?? 'biller refused'}`,
       entityManager: manager,
     });
-    if (!released) return payment;
+    if (!released) {
+      throw new BadRequestException(
+        `Cannot refund refused payment ${payment.reference}: no hold found to release`,
+      );
+    }
 
     return this.applyTransition(manager, payment, PaymentState.Refunded, {
       reason: params.reason ?? 'biller refused; hold released',
