@@ -66,7 +66,7 @@ body {
 .sidebar {
   background: var(--sidebar-bg);
   border-right: 1px solid var(--border);
-  padding: 1.15rem 0.9rem;
+  padding: 1.15rem 0.9rem 4rem;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;

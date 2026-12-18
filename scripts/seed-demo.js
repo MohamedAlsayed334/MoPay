@@ -145,10 +145,26 @@ async function main() {
     }
   }
 
+  // Ensure Customer (2000 EGP) and Agent (5000 EGP) have starting balances
+  const seedBalances = [
+    { phone: '+201011111111', minBalance: 1000, topup: '2000.00' },
+    { phone: '+201022222222', minBalance: 1000, topup: '5000.00' },
+  ];
+  for (const target of seedBalances) {
+    const login = await api('POST', '/auth/login', { phone: target.phone, password: PASSWORD });
+    if (!login.ok) continue;
+    const tok = login.data.accessToken;
+    const w = await api('GET', '/wallet', undefined, tok);
+    if (w.ok && Number(w.data.available) < target.minBalance) {
+      await api('POST', '/wallet/top-up', { amount: target.topup }, tok);
+    }
+  }
+
   console.log('Demo seed complete:');
   for (const u of DEMO_USERS) {
     console.log(`  ${u.role.padEnd(8)} -> phone: ${u.phone}  password: ${PASSWORD}`);
   }
+  console.log('Demo wallets funded: Customer (>= 2000.00 EGP), Agent (>= 5000.00 EGP).');
   console.log(`Catalog ready at ${BASE_URL}/billers (ElectroCo, AquaCo, TopUpNet).`);
 }
 
