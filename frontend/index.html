@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PayLink demo client</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 44rem; padding: 0 1rem; color: #111; }
+  h1 { font-size: 1.4rem; }
+  section { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  h2 { font-size: 1.05rem; margin-top: 0; }
+  label { display: block; margin: 0.5rem 0 0.2rem; font-size: 0.9rem; }
+  input, select { width: 100%; box-sizing: border-box; padding: 0.4rem; }
+  button { margin: 0.6rem 0.4rem 0 0; padding: 0.45rem 0.9rem; cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: 0.5; }
+  pre { background: #f6f6f6; border: 1px solid #ddd; border-radius: 6px; padding: 0.75rem; overflow-x: auto; min-height: 3rem; }
+  .error { color: #b00020; }
+  .row { display: flex; gap: 0.5rem; } .row > * { flex: 1; }
+  .hint { color: #555; font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<h1>PayLink demo client</h1>
+<p class="hint">Single-file demo page (no framework, no build step). It calls the
+same API as <code>scripts/paylink-cli.js</code>. When served by the app it is at
+<code>/demo</code>; opened as a file it talks to the API base URL below.</p>
+
+<section>
+  <h2>API</h2>
+  <label for="baseUrl">API base URL</label>
+  <input id="baseUrl" type="text">
+  <p class="hint">Login status: <span id="authStatus">not logged in</span></p>
+</section>
+
+<section>
+  <h2>1. Log in or register</h2>
+  <label for="phone">Phone</label>
+  <input id="phone" type="tel" autocomplete="username" placeholder="+201012345678">
+  <label for="password">Password (min. 8 chars)</label>
+  <input id="password" type="password" autocomplete="current-password">
+  <button id="loginBtn" type="button">Log in</button>
+  <button id="registerBtn" type="button">Register</button>
+  <button id="logoutBtn" type="button">Log out</button>
+  <p class="hint">The JWT is kept in this browser's localStorage so the steps
+  below can call authenticated endpoints. Dev demo only: use throwaway
+  credentials, never a real account.</p>
+</section>
+
+<section>
+  <h2>2. Wallet</h2>
+  <p id="walletLine">Not loaded yet.</p>
+  <label for="topupAmount">Top up amount (EGP)</label>
+  <input id="topupAmount" type="text" value="1000.00">
+  <button id="refreshWalletBtn" type="button">Refresh wallet</button>
+  <button id="topupBtn" type="button">Top up</button>
+</section>
+
+<section>
+  <h2>3. Billers and inquiry</h2>
+  <button id="loadBillersBtn" type="button">Load billers</button>
+  <label for="serviceSelect">Biller service</label>
+  <select id="serviceSelect"><option value="">Load billers first</option></select>
+  <label for="accountRef">Account / meter number</label>
+  <input id="accountRef" type="text" value="METER-001">
+  <button id="inquiryBtn" type="button">Inquire</button>
+  <p id="inquiryLine" class="hint">No inquiry yet.</p>
+</section>
+
+<section>
+  <h2>4. Pay (idempotent)</h2>
+  <label for="inquiryId">Inquiry ID</label>
+  <input id="inquiryId" type="text">
+  <label for="idempotencyKey">Idempotency-Key (fixed key = replay returns the same payment)</label>
+  <div class="row">
+    <input id="idempotencyKey" type="text">
+    <button id="newKeyBtn" type="button">New key</button>
+  </div>
+  <button id="payBtn" type="button">Pay</button>
+</section>
+
+<section>
+  <h2>5. Payment status</h2>
+  <label for="reference">Payment reference</label>
+  <input id="reference" type="text" placeholder="PAY-...">
+  <button id="statusBtn" type="button">Check status</button>
+</section>
+
+<h2>Result</h2>
+<pre id="output">Nothing yet. Log in above to begin.</pre>
+
+<script>
+'use strict';
+var $ = function (id) { return document.getElementById(id); };
+
+// When served by the Nest app (/demo) the API is same-origin; when opened
+// as a file:// page default to the local dev stack.
+var defaultBase = window.location.protocol.indexOf('http') === 0
+  ? window.location.origin
+  : 'http://localhost:3000';
+$('baseUrl').value = localStorage.getItem('paylink.baseUrl') || defaultBase;
+$('baseUrl').addEventListener('change', function () {
+  localStorage.setItem('paylink.baseUrl', $('baseUrl').value.trim());
+});
+
+function token() { return localStorage.getItem('paylink.accessToken') || ''; }
+function setAuthStatus(text) { $('authStatus').textContent = text; }
+function refreshAuthStatus() {
+  setAuthStatus(token() ? 'logged in' : 'not logged in');
+}
+refreshAuthStatus();
+
+function show(data) {
+  $('output').textContent = typeof data === 'string'
+    ? data
+    : JSON.stringify(data, null, 2);
+  $('output').classList.remove('error');
+}
+function showError(status, data) {
+  $('output').textContent = 'HTTP ' + status + '\n' +
+    (typeof data === 'string' ? data : JSON.stringify(data, null, 2));
+  $('output').classList.add('error');
+}
+
+async function api(method, path, body, extraHeaders) {
+  var headers = Object.assign({}, extraHeaders || {});
+  if (token()) headers.Authorization = 'Bearer ' + token();
+  var options = { method: method, headers: headers };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(body);
+  }
+  var base = $('baseUrl').value.trim().replace(/\/+$/, '');
+  var response = await fetch(base + path, options);
+  var text = await response.text();
+  var data;
+  try { data = JSON.parse(text); } catch (e) { data = text; }
+  if (!response.ok) {
+    var err = new Error('HTTP ' + response.status);
+    err.status = response.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+async function run(fn) {
+  try {
+    show(await fn());
+  } catch (err) {
+    if (err && err.status) showError(err.status, err.data);
+    else showError(0, 'Network error: ' + (err && err.message ? err.message : err) +
+      '\nIs the stack running and the API base URL correct?');
+  }
+}
+
+function requireLogin() {
+  if (!token()) { show('Log in or register first (step 1).'); return false; }
+  return true;
+}
+
+async function loadWallet() {
+  var wallet = await api('GET', '/wallet');
+  $('walletLine').textContent =
+    'Available: ' + wallet.available + ' ' + wallet.currency +
+    ' | Held: ' + wallet.held;
+  return wallet;
+}
+
+function saveLogin(data, phone) {
+  localStorage.setItem('paylink.accessToken', data.accessToken);
+  if (phone) $('phone').value = phone;
+  refreshAuthStatus();
+}
+
+$('loginBtn').addEventListener('click', function () {
+  run(async function () {
+    var phone = $('phone').value.trim();
+    var data = await api('POST', '/auth/login', {
+      phone: phone, password: $('password').value,
+    });
+    saveLogin(data, phone);
+    return Object.assign({}, data, { accessToken: '<saved in localStorage>' });
+  });
+});
+
+$('registerBtn').addEventListener('click', function () {
+  run(async function () {
+    var phone = $('phone').value.trim();
+    var data = await api('POST', '/auth/register', {
+      phone: phone, password: $('password').value,
+    });
+    saveLogin(data, phone);
+    return Object.assign({}, data, { accessToken: '<saved in localStorage>' });
+  });
+});
+
+$('logoutBtn').addEventListener('click', function () {
+  localStorage.removeItem('paylink.accessToken');
+  refreshAuthStatus();
+  $('walletLine').textContent = 'Not loaded yet.';
+  show('Logged out (token removed from localStorage).');
+});
+
+$('refreshWalletBtn').addEventListener('click', function () {
+  if (!requireLogin()) return;
+  run(loadWallet);
+});
+
+$('topupBtn').addEventListener('click', function () {
+  if (!requireLogin()) return;
+  run(async function () {
+    var data = await api('POST', '/wallet/top-up', {
+      amount: $('topupAmount').value.trim(),
+    });
+    $('walletLine').textContent =
+      'Available: ' + data.available + ' ' + data.currency + ' | Held: ' + data.held;
+    return data;
+  });
+});
+
+$('loadBillersBtn').addEventListener('click', function () {
+  run(async function () {
+    var billers = await api('GET', '/billers');
+    var select = $('serviceSelect');
+    select.innerHTML = '';
+    billers.forEach(function (biller) {
+      (biller.services || []).forEach(function (service) {
+        var option = document.createElement('option');
+        option.value = service.id;
+        option.textContent = biller.name + ' - ' + service.name +
+          ' (' + service.category + ')';
+        select.appendChild(option);
+      });
+    });
+    if (!select.options.length) {
+      var empty = document.createElement('option');
+      empty.value = '';
+      empty.textContent = 'No services in catalog (see README setup)';
+      select.appendChild(empty);
+    }
+    return billers;
+  });
+});
+
+$('inquiryBtn').addEventListener('click', function () {
+  if (!requireLogin()) return;
+  run(async function () {
+    var data = await api('POST', '/inquiries', {
+      billerServiceId: $('serviceSelect').value,
+      accountRef: $('accountRef').value.trim(),
+    });
+    $('inquiryId').value = data.id;
+    $('inquiryLine').textContent =
+      'Due: ' + data.amount + ' + fee ' + data.fee + ' = ' + data.total +
+      ' EGP (expires ' + data.expiresAt + ')';
+    return data;
+  });
+});
+
+function newKey() {
+  $('idempotencyKey').value =
+    window.crypto && crypto.randomUUID
+      ? crypto.randomUUID()
+      : 'demo-pay-' + Date.now();
+}
+$('newKeyBtn').addEventListener('click', newKey);
+newKey();
+
+$('payBtn').addEventListener('click', function () {
+  if (!requireLogin()) return;
+  run(async function () {
+    var data = await api('POST', '/payments', { inquiryId: $('inquiryId').value.trim() }, {
+      'Idempotency-Key': $('idempotencyKey').value.trim(),
+    });
+    if (data.reference) $('reference').value = data.reference;
+    return data;
+  });
+});
+
+$('statusBtn').addEventListener('click', function () {
+  if (!requireLogin()) return;
+  run(function () {
+    return api('GET', '/payments/' + encodeURIComponent($('reference').value.trim()));
+  });
+});
+</script>
+</body>
+</html>

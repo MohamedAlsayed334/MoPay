@@ -31,6 +31,52 @@ Expected response: `{ "status": "ok" }`.
 Stop with `docker compose down`. For the main-branch deploy job, health check
 and rollback steps, see [docs/deploy-runbook.md](docs/deploy-runbook.md).
 
+## Demo client: CLI and web page
+
+No Postman or browser devtools needed: `scripts/paylink-cli.js` (zero
+dependencies, Node >= 18) and a single static page (served at `/demo`)
+exercise the real API. `node scripts/paylink-cli.js --help` documents every
+command.
+
+One-time catalog setup: a clean database has no billers yet, while the
+Electricity fee rule (2.50 EGP) is seeded by migration. Against the compose
+`mocks` biller, any meter number returns a 350.00 EGP bill, so insert the
+ElectroCo catalog rows once:
+
+```bash
+docker compose exec db psql -U mopay -d mopay \
+  -c "INSERT INTO billers (name, code) VALUES ('ElectroCo','ELECTROCO');"
+docker compose exec db psql -U mopay -d mopay \
+  -c "INSERT INTO biller_services (biller_id, name, code, category, required_fields) SELECT id, 'Electricity bill', 'ELECTRICITY', 'ELECTRICITY', '[\"meterNumber\"]'::jsonb FROM billers WHERE code='ELECTROCO';"
+```
+
+Then demonstrate a full bill payment from the terminal (the API defaults to
+`http://localhost:3000`; override with `API_BASE_URL` or `--base-url`):
+
+```bash
+node scripts/paylink-cli.js register +201012345678 correct-password
+node scripts/paylink-cli.js topup 1000.00
+node scripts/paylink-cli.js billers          # copy the service "id" printed here
+node scripts/paylink-cli.js inquiry <SERVICE_ID> METER-001   # copy the inquiry "id"
+node scripts/paylink-cli.js pay --inquiry <INQUIRY_ID> --idempotency-key demo-pay-0001
+node scripts/paylink-cli.js status <REFERENCE_FROM_PAY>
+node scripts/paylink-cli.js wallet
+node scripts/paylink-cli.js logout
+```
+
+Expected: the inquiry shows amount `350.00`, fee `2.50`, total `352.50`; the
+payment reaches `Completed`. Re-running the exact same `pay` command (same
+`--idempotency-key`, same inquiry) returns the original payment reference
+instead of charging again — try it before `status`. `register`/`login` save
+the JWT to a gitignored, `0600` state file (`.paylink-cli-state.json`) so
+later commands stay one-liners; the password is never stored.
+
+The same flow is available in the browser at
+<http://localhost:3000/demo> (or by opening `frontend/index.html` as a file —
+CORS is enabled for local development): register/log in, top up, load
+billers, inquire `METER-001`, pay, then check the payment status. Keeping
+the same Idempotency-Key while clicking Pay again replays the payment.
+
 ## Without Docker
 
 ```bash
