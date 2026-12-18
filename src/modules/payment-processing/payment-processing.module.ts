@@ -7,9 +7,12 @@ import { BillerIntegrationModule } from '../biller-integration/biller-integratio
 import { FeesModule } from '../fees/fees.module';
 import { FraudModule } from '../fraud/fraud.module';
 import { AuditModule } from '../platform/audit/audit.module';
+import { RedisModule } from '../platform/redis/redis.module';
 import { Inquiry } from './inquiry.entity';
 import { InquiryService } from './inquiries.service';
 import { InquiriesController } from './inquiries.controller';
+import { OutboxEvent } from './outbox-event.entity';
+import { OutboxPublisherService } from './outbox-publisher.service';
 import { Payment } from './payment.entity';
 import { PaymentEvent } from './payment-event.entity';
 import { PaymentFraudHistoryAdapter } from './payment-fraud-history.adapter';
@@ -51,6 +54,7 @@ function readRequeryConfig(): {
     // AuditModule provides AUDIT_PORT (global, but imported here so the
     // AuditPort injection of PaymentProcessingService is explicit).
     AuditModule,
+    RedisModule,
     // JwtAuthGuard for the payments and inquiries controllers.
     AuthModule,
     // Resolves the requester's wallet as the payer wallet for pay.
@@ -63,7 +67,7 @@ function readRequeryConfig(): {
     BillerIntegrationModule,
     // Fraud rule chain before the hold (one-way: PP calls Fraud Checks).
     FraudModule,
-    TypeOrmModule.forFeature([Payment, PaymentEvent, Inquiry]),
+    TypeOrmModule.forFeature([Payment, PaymentEvent, Inquiry, OutboxEvent]),
   ],
   controllers: [
     PaymentProcessingController,
@@ -74,10 +78,11 @@ function readRequeryConfig(): {
     PaymentProcessingService,
     InquiryService,
     PaymentFraudHistoryAdapter,
+    OutboxPublisherService,
     PaymentRequeryPoller,
     { provide: PAYMENT_CLOCK, useValue: { now: () => new Date() } },
     { provide: PAYMENT_REQUERY_CONFIG, useValue: readRequeryConfig() },
   ],
-  exports: [PaymentProcessingService],
+  exports: [PaymentProcessingService, OutboxPublisherService],
 })
 export class PaymentProcessingModule {}
