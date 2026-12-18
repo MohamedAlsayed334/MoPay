@@ -12,16 +12,34 @@ import {
 
 const MAX_ATTEMPTS = 3;
 
+interface NotificationObserver {
+  channel: NotificationChannel;
+  notify: (params: { target: string; message: string; payload: OutboxEventPayload }) => Promise<void>;
+}
+
 @Injectable()
 export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
+  private readonly observers: NotificationObserver[];
 
   constructor(
     @InjectRepository(Notification)
     private readonly notifications: Repository<Notification>,
     @Inject(NOTIFICATION_SENDER)
-    private readonly sender: NotificationSender,
-  ) {}
+    sender: NotificationSender,
+  ) {
+    this.observers = [NotificationChannel.SMS, NotificationChannel.PUSH].map((channel) => ({
+      channel,
+      notify: async ({ target, message, payload }) =>
+        sender.send({
+          channel,
+          target,
+          message,
+          paymentReference: payload.payment_reference,
+          eventId: payload.event_id,
+        }),
+    }));
+  }
 
   async handleEnrichedEvent(payload: OutboxEventPayload): Promise<void> {
     const message = renderNotificationMessage(payload);
@@ -35,18 +53,17 @@ export class NotificationsService {
       return;
     }
 
-    for (const channel of [NotificationChannel.SMS, NotificationChannel.PUSH]) {
-      await this.deliverWithRetry({ channel, target, message, payload });
+    for (const observer of this.observers) {
+      await this.deliverWithRetry(observer, { target, message, payload });
     }
   }
 
-  private async deliverWithRetry(params: {
-    channel: NotificationChannel;
-    target: string;
-    message: string;
-    payload: OutboxEventPayload;
-  }): Promise<void> {
-    const { channel, target, message, payload } = params;
+  private async deliverWithRetry(
+    observer: NotificationObserver,
+    params: { target: string; message: string; payload: OutboxEventPayload },
+  ): Promise<void> {
+    const { target, message, payload } = params;
+    const channel = observer.channel;
     const existing = await this.notifications.findOne({
       where: { eventId: payload.event_id, channel },
     });
@@ -69,13 +86,7 @@ export class NotificationsService {
     for (let attempt = notification.attemptCount; attempt < MAX_ATTEMPTS; attempt += 1) {
       notification.attemptCount = attempt + 1;
       try {
-        await this.sender.send({
-          channel,
-          target,
-          message,
-          paymentReference: payload.payment_reference,
-          eventId: payload.event_id,
-        });
+        await observer.notify({ target, message, payload });
         notification.status = NotificationStatus.SENT;
         notification.lastError = null;
         await this.notifications.save(notification);
