@@ -5,12 +5,14 @@ import { BillerGatewayFactory } from './biller-gateway.factory';
 import { BillerIntegrationService } from './biller-integration.service';
 import { PaymentAttempt } from './payment-attempt.entity';
 import { PaymentAttemptService } from './payment-attempt.service';
+import { SETTLEMENT_PORT } from './settlement.port';
 
 @Module({
   imports: [ConfigModule, TypeOrmModule.forFeature([PaymentAttempt])],
   providers: [
     BillerIntegrationService,
     PaymentAttemptService,
+    { provide: SETTLEMENT_PORT, useExisting: BillerIntegrationService },
     {
       provide: BillerGatewayFactory,
       inject: [ConfigService],
@@ -39,6 +41,11 @@ import { PaymentAttemptService } from './payment-attempt.service';
         }),
     },
   ],
-  exports: [BillerIntegrationService, BillerGatewayFactory, PaymentAttemptService],
+  exports: [
+    BillerIntegrationService,
+    BillerGatewayFactory,
+    PaymentAttemptService,
+    SETTLEMENT_PORT,
+  ],
 })
 export class BillerIntegrationModule {}

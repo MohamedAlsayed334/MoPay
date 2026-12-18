@@ -952,6 +952,28 @@ export class PaymentProcessingService {
   }
 
   /**
+   * ADR-0002: internal reconciliation command path. Runs ApplyBillerResult in
+   * one transaction and settles a CONFIRMED outcome so a resolved Unknown
+   * payment never leaves held money behind.
+   */
+  async resolveBillerResultFromReconciliation(
+    params: ApplyBillerResultParams,
+  ): Promise<ApplyBillerResultResult> {
+    return this.dataSource.transaction(async (manager) => {
+      const applied = await this.applyBillerResultWithManager(manager, params);
+      if (!applied.applied) return applied;
+      if (applied.payment.state === PaymentState.Completed) {
+        await this.settleCompletedPayment(manager, applied.payment);
+      }
+      if (applied.payment.nextRequeryAt !== null) {
+        applied.payment.nextRequeryAt = null;
+        await manager.save(Payment, applied.payment);
+      }
+      return applied;
+    });
+  }
+
+  /**
    * US-14/HC6: public TopUpNet callback entry point. Success -> CONFIRMED
    * (Completed + settlement in one transaction), failed -> REFUSED (Failed +
    * auto-refund). Duplicates are ignored and logged; an unknown reference

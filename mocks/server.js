@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { createAquaCoMock } from './aquaco.js';
 import { createElectroCoMock } from './electroco.js';
 import { createTopUpNetMock } from './topupnet.js';
-import { sendJson } from './http.js';
+import { readJson, sendJson } from './http.js';
 
 /**
  * Independent mock billers platform (phase2-spec section 4).
@@ -24,6 +24,17 @@ export function createMockServer(options = {}) {
     }
     if (req.method === 'POST' && url.pathname === '/mock/reset') {
       for (const biller of billers) biller.reset();
+      return sendJson(res, 200, { status: 'ok' });
+    }
+    if (req.method === 'POST' && url.pathname === '/mock/electroco/settlement') {
+      const body = await readJson(req);
+      if (!body || !Array.isArray(body.lines)) {
+        return sendJson(res, 400, {
+          code: 'INVALID_REQUEST',
+          message: 'lines array is required',
+        });
+      }
+      billers[0].injectSettlementLines(body.lines);
       return sendJson(res, 200, { status: 'ok' });
     }
 

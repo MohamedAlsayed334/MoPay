@@ -82,6 +82,40 @@ describe('ElectroCo v1 adapter + factory (issue #20, US-8/US-9)', () => {
     ).resolves.toEqual({ outcome: 'TIMEOUT' });
   });
 
+  it('fetchSettlement parses the ElectroCo settlement CSV into normalised records', async () => {
+    await fetch(`${baseUrl}/mock/reset`, { method: 'POST' });
+    await fetch(`${baseUrl}/mock/electroco/settlement`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        lines: [
+          {
+            reference: 'PAY-SET-1',
+            meterNumber: 'METER-SET-1',
+            amount: '350',
+            paidAt: '2026-12-18T10:00:00.000Z',
+          },
+          {
+            reference: 'PAY-SET-2',
+            meterNumber: 'METER-SET-2',
+            amount: '180.50',
+            paidAt: '2026-12-17T09:00:00.000Z',
+          },
+        ],
+      }),
+    });
+
+    const records = await adapter().fetchSettlement('2026-12-18');
+    expect(records).toEqual([
+      {
+        reference: 'PAY-SET-1',
+        accountRef: 'METER-SET-1',
+        amount: '350.00',
+        paidAt: '2026-12-18T10:00:00.000Z',
+      },
+    ]);
+  });
+
   it('Factory: returns the ElectroCo v1 adapter for the ELECTROCO biller code', () => {
     const factory = new BillerGatewayFactory({
       electrocoBaseUrl: baseUrl,
