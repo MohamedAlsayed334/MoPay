@@ -1,4 +1,6 @@
 import { assertPositiveMoney } from '../../platform/money/money';
+import { parseSettlementCsv } from '../settlement-csv';
+import { SettlementRecord } from '../settlement.port';
 import {
   BillerGateway,
   BillerInquiryRequest,
@@ -114,6 +116,24 @@ export class ElectroCoV1Adapter implements BillerGateway {
       return { outcome: 'REFUSED', reason: String(body.reason ?? 'BILLER_REFUSED') };
     }
     return { outcome: 'TIMEOUT' };
+  }
+
+  /** US-26: GET /electroco/v1/settlement?date=YYYY-MM-DD returns CSV. */
+  async fetchSettlement(date: string): Promise<SettlementRecord[]> {
+    const url = `${this.baseUrl}/electroco/v1/settlement?date=${encodeURIComponent(date)}`;
+    let response: Response;
+    try {
+      response = await this.request(url, { method: 'GET' });
+    } catch (err) {
+      if (err instanceof BillerUnavailableError) throw err;
+      throw new BillerUnavailableError('ElectroCo settlement request failed');
+    }
+    if (!response.ok) {
+      throw new BillerUnavailableError(
+        `ElectroCo settlement answered HTTP ${response.status}`,
+      );
+    }
+    return parseSettlementCsv(await response.text());
   }
 
   private async request(url: string, init: RequestInit): Promise<Response> {

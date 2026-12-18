@@ -60,4 +60,6 @@ export interface BillerGateway {
   pay(request: BillerPayRequest): Promise<BillerPayOutcome>;
   /** US-13: ask the biller for the final outcome of a previously sent payment. */
   requery(request: BillerRequeryRequest): Promise<BillerPayOutcome>;
+  /** US-26: normalised settlement records for a business date, when supported. */
+  fetchSettlement?(date: string): Promise<import('./settlement.port').SettlementRecord[]>;
 }
