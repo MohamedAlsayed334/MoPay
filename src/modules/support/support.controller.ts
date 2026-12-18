@@ -9,8 +9,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { AuthenticatedRequest } from '../auth/jwt-auth.guard';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { UserRole } from '../auth/user-role.enum';

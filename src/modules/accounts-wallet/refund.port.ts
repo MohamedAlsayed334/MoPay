@@ -37,5 +37,4 @@ export interface RefundPort {
     decidedByUserId: string,
     reason?: string | null,
   ): Promise<RefundView>;
-  getRefund(refundId: string): Promise<RefundView | null>;
 }

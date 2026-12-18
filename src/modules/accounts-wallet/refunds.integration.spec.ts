@@ -7,7 +7,10 @@ import request from 'supertest';
 import { DataSource, Repository } from 'typeorm';
 import { AccountsWalletModule } from '../accounts-wallet/accounts-wallet.module';
 import { AccountsWalletService } from '../accounts-wallet/accounts-wallet.service';
-import { FEE_INCOME_SYSTEM_CODE } from '../accounts-wallet/wallet.entity';
+import {
+  BILLER_CLEARING_SYSTEM_CODE,
+  FEE_INCOME_SYSTEM_CODE,
+} from '../accounts-wallet/wallet.entity';
 import { AuthModule } from '../auth/auth.module';
 import { hashPassword } from '../auth/password';
 import { User } from '../auth/user.entity';
@@ -254,9 +257,52 @@ describeIfInfra('Refund completed payment (integration, T28/US-27/D-9)', () => {
       .expect(400);
   });
 
+  it('US-27: support approval without commission returns amount plus fee to the payer', async () => {
+    const payment = await createCompletedPayment();
+    const support = await supportToken();
+    const requested = await request(app.getHttpServer())
+      .post(`/payments/${payment.reference}/refunds`)
+      .set('Authorization', `Bearer ${payment.customerToken}`)
+      .send({})
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post(`/support/refunds/${requested.body.id}/approve`)
+      .set('Authorization', `Bearer ${support}`)
+      .expect(200);
+
+    const customerView = await wallets.getWalletView(payment.customerUserId);
+    expect(customerView.available).toBe('500.00');
+    const billerWalletId =
+      await wallets.getSystemWalletId(BILLER_CLEARING_SYSTEM_CODE);
+    const feeIncomeWalletId =
+      await wallets.getSystemWalletId(FEE_INCOME_SYSTEM_CODE);
+    expect((await wallets.getBalance(billerWalletId)).available).toBe('0.00');
+    expect((await wallets.getBalance(feeIncomeWalletId)).available).toBe('0.00');
+    const refundRows = await dataSource.query(
+      `SELECT amount FROM ledger_entries
+       WHERE payment_id = $1 AND type = 'REFUND'`,
+      [payment.paymentId],
+    );
+    expect(refundRows).toHaveLength(3);
+    const sum = refundRows.reduce(
+      (acc: number, r: { amount: string }) =>
+        acc + Math.round(Number(r.amount) * 100),
+      0,
+    );
+    expect(sum).toBe(0);
+    const payRow = await dataSource.query(
+      'SELECT state FROM payments WHERE id = $1',
+      [payment.paymentId],
+    );
+    expect(payRow[0].state).toBe(PaymentState.Completed);
+  });
+
   it('US-27/D-9: support approval returns amount plus fee, reverses commission, and keeps payment Completed', async () => {
     const payment = await createCompletedPayment();
     const agent = await seedAgentCommission(payment.paymentId, '1.00');
+    const billerWalletId =
+      await wallets.getSystemWalletId(BILLER_CLEARING_SYSTEM_CODE);
     const feeIncomeWalletId =
       await wallets.getSystemWalletId(FEE_INCOME_SYSTEM_CODE);
     const support = await supportToken();
@@ -294,8 +340,8 @@ describeIfInfra('Refund completed payment (integration, T28/US-27/D-9)', () => {
     expect(agentView.available).toBe('0.50');
 
     // FEE_INCOME and BILLER_CLEARING net back to zero.
-    const feeBalance = await wallets.getBalance(feeIncomeWalletId);
-    expect(feeBalance.available).toBe('0.00');
+    expect((await wallets.getBalance(feeIncomeWalletId)).available).toBe('0.00');
+    expect((await wallets.getBalance(billerWalletId)).available).toBe('0.00');
 
     const refundRows = await dataSource.query(
       `SELECT transaction_id, wallet_id, bucket, amount, type, refund_id
@@ -365,10 +411,11 @@ describeIfInfra('Refund completed payment (integration, T28/US-27/D-9)', () => {
       .send({})
       .expect(201);
 
-    await request(app.getHttpServer())
+    const blocked = await request(app.getHttpServer())
       .post(`/support/refunds/${requested.body.id}/approve`)
       .set('Authorization', `Bearer ${support}`)
       .expect(409);
+    expect(blocked.body.code).toBe('COMMISSION_REVERSAL_UNCOVERED');
 
     const stored = await refunds.findOneByOrFail({ id: requested.body.id });
     expect(stored.status).toBe(RefundStatus.PENDING);

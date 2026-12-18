@@ -6,8 +6,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource } from 'typeorm';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
 import {
   assertNonNegativeMoney,
@@ -49,8 +48,6 @@ function toRefundView(refund: Refund): RefundView {
 export class RefundsService implements RefundPort {
   constructor(
     private readonly dataSource: DataSource,
-    @InjectRepository(Refund)
-    private readonly refunds: Repository<Refund>,
     private readonly wallets: AccountsWalletService,
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
@@ -210,12 +207,6 @@ export class RefundsService implements RefundPort {
       });
       return toRefundView(saved);
     });
-  }
-
-  async getRefund(refundId: string): Promise<RefundView | null> {
-    if (!isUuid(refundId)) return null;
-    const refund = await this.refunds.findOne({ where: { id: refundId } });
-    return refund ? toRefundView(refund) : null;
   }
 
   private normalizeReason(reason?: string | null): string | null {
