@@ -1,4 +1,4 @@
-/* PayLink demo console — startup: defaults, badge and first health check. Loaded by index.html. */
+/* PayLink operations console — startup. Loaded last by index.html. */
 'use strict';
 
 var defaultBase = window.location.protocol.indexOf('http') === 0
@@ -10,10 +10,12 @@ $('baseUrl').addEventListener('change', function () {
 });
 
 $('reportDate').value = new Date().toISOString().slice(0, 10);
+$('kpiDate').textContent = $('reportDate').value;
 
 $('idempotencyKey').value = genKey();
 $('agentIdemKey').value = genKey();
 
 refreshAuthBadge();
-
+switchRole('customer');
 checkHealth().catch(function () {});
+loadBillers().catch(function () {});

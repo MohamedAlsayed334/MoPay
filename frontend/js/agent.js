@@ -1,13 +1,9 @@
-/* PayLink demo console — Agent section: float wallet, cash top-up and commission payment. Loaded by index.html. */
+/* PayLink operations console — Agent actions. Loaded by index.html. */
 'use strict';
 
-$('agentLoadBillersBtn').addEventListener('click', function () { run(loadBillers); });
-
-
-// Agent actions
 $('agentRefreshWalletBtn').addEventListener('click', function () {
   if (!requireLogin()) return;
-  run(function () { return loadWallet(1); });
+  run(function () { return loadWallet(1); }, 'Agent float refreshed');
 });
 $('agentTopupBtn').addEventListener('click', function () {
   if (!requireLogin()) return;
@@ -15,7 +11,7 @@ $('agentTopupBtn').addEventListener('click', function () {
     var res = await api('POST', '/wallet/top-up', { amount: $('agentTopupAmount').value.trim() });
     renderWallet(res.data);
     return res;
-  });
+  }, 'Agent float topped up');
 });
 $('agentCashTopupBtn').addEventListener('click', function () {
   if (!requireLogin()) return;
@@ -24,8 +20,9 @@ $('agentCashTopupBtn').addEventListener('click', function () {
       phone: $('agentCustPhone').value.trim(),
       amount: $('agentCashAmount').value.trim(),
     });
-  });
+  }, 'Customer wallet credited');
 });
+$('agentLoadBillersBtn').addEventListener('click', function () { run(loadBillers, 'Billers loaded'); });
 $('agentInquireBtn').addEventListener('click', function () {
   if (!requireLogin()) return;
   run(async function () {
@@ -35,7 +32,7 @@ $('agentInquireBtn').addEventListener('click', function () {
     });
     $('agentInquiryId').value = res.data.id;
     return res;
-  });
+  }, 'Bill checked');
 });
 $('agentPayBtn').addEventListener('click', function () {
   if (!requireLogin()) return;
@@ -45,6 +42,7 @@ $('agentPayBtn').addEventListener('click', function () {
     }, { 'Idempotency-Key': $('agentIdemKey').value.trim() });
     $('agentIdemKey').value = genKey();
     if (res.data.reference) $('supportPayRef').value = res.data.reference;
+    await loadWallet(1).catch(function () {});
     return res;
-  });
+  }, 'Agent payment completed');
 });

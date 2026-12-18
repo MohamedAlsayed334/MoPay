@@ -1,9 +1,9 @@
-/* PayLink demo console — Customer section: wallet, billers, inquiry, pay, status, refund. Loaded by index.html. */
+/* PayLink operations console — Customer actions. Loaded by index.html. */
 'use strict';
 
 $('refreshWalletBtn').addEventListener('click', function () {
   if (!requireLogin()) return;
-  run(function () { return loadWallet(1); });
+  run(function () { return loadWallet(1); }, 'Wallet refreshed');
 });
 $('walletPrevBtn').addEventListener('click', function () {
   if (!requireLogin()) return;
@@ -19,14 +19,15 @@ $('topupBtn').addEventListener('click', function () {
     var res = await api('POST', '/wallet/top-up', { amount: $('topupAmount').value.trim() });
     renderWallet(res.data);
     return res;
-  });
+  }, 'Wallet topped up');
 });
 
-$('loadBillersBtn').addEventListener('click', function () { run(loadBillers); });
+$('loadBillersBtn').addEventListener('click', function () { run(loadBillers, 'Billers loaded'); });
+$('newKeyBtn').addEventListener('click', function () {
+  $('idempotencyKey').value = genKey();
+  showToast('Generated new payment key', false);
+});
 
-$('newKeyBtn').addEventListener('click', function () { $('idempotencyKey').value = genKey(); });
-
-// Customer Inquiry, Pay, Status, Refund
 $('inquiryBtn').addEventListener('click', function () {
   if (!requireLogin()) return;
   run(async function () {
@@ -35,11 +36,14 @@ $('inquiryBtn').addEventListener('click', function () {
       accountRef: $('accountRef').value.trim(),
     });
     $('inquiryId').value = res.data.id;
+    $('sumAmount').textContent = 'EGP ' + res.data.amount;
+    $('sumFee').textContent = 'EGP ' + res.data.fee;
+    $('sumTotal').textContent = 'EGP ' + res.data.total;
+    $('custBillSummary').classList.remove('hidden');
     $('inquiryLine').textContent =
-      'Due: ' + res.data.amount + ' + Fee: ' + res.data.fee + ' = Total: ' + res.data.total +
-      ' EGP (expires ' + res.data.expiresAt + ')';
+      'Due: ' + res.data.amount + ' + Fee: ' + res.data.fee + ' = Total: ' + res.data.total + ' EGP';
     return res;
-  });
+  }, 'Bill checked');
 });
 
 $('payBtn').addEventListener('click', function () {
@@ -51,16 +55,23 @@ $('payBtn').addEventListener('click', function () {
     if (res.data.reference) {
       $('reference').value = res.data.reference;
       $('supportPayRef').value = res.data.reference;
+      $('rcptRef').textContent = res.data.reference;
+      $('rcptState').textContent = res.data.state || 'Completed';
+      $('custReceipt').classList.remove('hidden');
     }
     return res;
-  });
+  }, 'Payment processed');
 });
 
 $('statusBtn').addEventListener('click', function () {
   if (!requireLogin()) return;
-  run(function () {
-    return api('GET', '/payments/' + encodeURIComponent($('reference').value.trim()));
-  });
+  run(async function () {
+    var res = await api('GET', '/payments/' + encodeURIComponent($('reference').value.trim()));
+    $('custStatusState').textContent = res.data.state || '—';
+    $('custStatusTotal').textContent = 'EGP ' + (res.data.total || res.data.amount || '—');
+    $('custStatusBox').classList.remove('hidden');
+    return res;
+  }, 'Status loaded');
 });
 
 $('requestRefundBtn').addEventListener('click', function () {
@@ -71,5 +82,5 @@ $('requestRefundBtn').addEventListener('click', function () {
     var res = await api('POST', '/payments/' + ref + '/refunds', reason ? { reason: reason } : {});
     if (res.data.id) $('refundId').value = res.data.id;
     return res;
-  });
+  }, 'Refund requested');
 });
