@@ -484,17 +484,19 @@ export class PaymentProcessingService {
       return this.toPaymentStatusView(applied.payment);
     }
 
-    const applied = await this.applyBillerResult({
-      reference: sent.reference,
-      outcome: 'TIMEOUT',
-      reason: 'biller did not answer in time',
-      actorUserId: requesterUserId,
+    const applied = await this.dataSource.transaction(async (manager) => {
+      const result = await this.applyBillerResultWithManager(manager, {
+        reference: sent.reference,
+        outcome: 'TIMEOUT',
+        reason: 'biller did not answer in time',
+        actorUserId: requesterUserId,
+      });
+      if (result.applied && result.payment.state === PaymentState.Unknown) {
+        this.scheduleNextRequery(result.payment, this.now());
+        await manager.save(Payment, result.payment);
+      }
+      return result;
     });
-    if (applied.applied && applied.payment.state === PaymentState.Unknown) {
-      const now = this.now();
-      this.scheduleNextRequery(applied.payment, now);
-      await this.payments.save(applied.payment);
-    }
     return this.toPaymentStatusView(applied.payment);
   }
 
@@ -594,51 +596,79 @@ export class PaymentProcessingService {
 
     let processed = 0;
     for (const candidate of due) {
-      const did = await this.dataSource.transaction(async (manager) => {
+      // Phase 1 (short tx): claim the due payment with a lease so another
+      // poller does not pick it up while we call the biller outside the tx.
+      const claimed = await this.dataSource.transaction(async (manager) => {
         const payment = await manager.findOne(Payment, {
           where: { id: candidate.id },
           lock: { mode: 'pessimistic_write' },
         });
-        if (!payment || payment.state !== PaymentState.Unknown || !payment.nextRequeryAt || payment.nextRequeryAt.getTime() > now.getTime()) {
+        if (
+          !payment ||
+          payment.state !== PaymentState.Unknown ||
+          !payment.nextRequeryAt ||
+          payment.nextRequeryAt.getTime() > now.getTime()
+        ) {
+          return null;
+        }
+        payment.nextRequeryAt = new Date(now.getTime() + 30_000);
+        await manager.save(Payment, payment);
+        return {
+          paymentId: payment.id,
+          reference: payment.reference,
+          accountRef: payment.accountRef,
+          billerServiceId: payment.billerServiceId,
+          requeryCount: payment.requeryCount,
+        };
+      });
+      if (!claimed) continue;
+
+      // Phase 2 (no tx): call the biller over the network.
+      const { biller } = await this.billerCatalog.getServiceAndBiller(
+        claimed.billerServiceId,
+      );
+      const gateway = this.gateways.forBiller(biller.code);
+      const requestPayload = {
+        reference: claimed.reference,
+        accountRef: claimed.accountRef,
+      };
+      const startedAt = Date.now();
+      let result: BillerPayOutcome | null = null;
+      let errorCode: string | null = null;
+      try {
+        result = await gateway.requery(requestPayload);
+      } catch {
+        errorCode = 'BILLER_ERROR';
+      }
+
+      await this.paymentAttempts.record({
+        paymentId: claimed.paymentId,
+        attemptType: AttemptType.REQUERY,
+        requestPayload,
+        responsePayload: result as unknown as Record<string, unknown> | null,
+        billerErrorCode:
+          errorCode ?? (result?.outcome === 'REFUSED' ? result.reason : null),
+        outcome: errorCode
+          ? AttemptOutcome.ERROR
+          : result?.outcome === 'CONFIRMED'
+            ? AttemptOutcome.CONFIRMED
+            : result?.outcome === 'REFUSED'
+              ? AttemptOutcome.REFUSED
+              : AttemptOutcome.TIMEOUT,
+        durationMs: Date.now() - startedAt,
+      });
+
+      // Phase 3 (short tx): apply the outcome or schedule the next attempt.
+      const did = await this.dataSource.transaction(async (manager) => {
+        const payment = await manager.findOne(Payment, {
+          where: { id: claimed.paymentId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!payment || payment.state !== PaymentState.Unknown) {
           return false;
         }
 
-        const { biller } = await this.billerCatalog.getServiceAndBiller(payment.billerServiceId);
-        const gateway = this.gateways.forBiller(biller.code);
-        const requestPayload = { reference: payment.reference, accountRef: payment.accountRef };
-        const startedAt = Date.now();
-        let result: BillerPayOutcome | null = null;
-        try {
-          result = await gateway.requery(requestPayload);
-        } catch {
-          await this.paymentAttempts.record({
-            paymentId: payment.id,
-            attemptType: AttemptType.REQUERY,
-            requestPayload,
-            outcome: AttemptOutcome.ERROR,
-            billerErrorCode: 'BILLER_ERROR',
-            durationMs: Date.now() - startedAt,
-          });
-        }
-
-        if (result) {
-          await this.paymentAttempts.record({
-            paymentId: payment.id,
-            attemptType: AttemptType.REQUERY,
-            requestPayload,
-            responsePayload: result as unknown as Record<string, unknown>,
-            billerErrorCode: result.outcome === 'REFUSED' ? result.reason : null,
-            outcome:
-              result.outcome === 'CONFIRMED'
-                ? AttemptOutcome.CONFIRMED
-                : result.outcome === 'REFUSED'
-                  ? AttemptOutcome.REFUSED
-                  : AttemptOutcome.TIMEOUT,
-            durationMs: Date.now() - startedAt,
-          });
-        }
-
-        payment.requeryCount += 1;
+        payment.requeryCount = claimed.requeryCount + 1;
 
         if (result && result.outcome !== 'TIMEOUT') {
           const applied = await this.applyBillerResultWithManager(manager, {
@@ -656,7 +686,11 @@ export class PaymentProcessingService {
             }
             applied.payment.nextRequeryAt = null;
             applied.payment.requeryCount = payment.requeryCount;
-            await manager.save(applied.payment);
+            await manager.save(Payment, applied.payment);
+          } else {
+            // Already resolved by another path; clear schedule to avoid loops.
+            payment.nextRequeryAt = null;
+            await manager.save(Payment, payment);
           }
           return true;
         }
@@ -664,7 +698,7 @@ export class PaymentProcessingService {
         // TIMEOUT, error or no clear answer: schedule the next attempt, or
         // stop after the last one and leave the payment Unknown for reconciliation.
         this.scheduleNextRequery(payment, now);
-        await manager.save(payment);
+        await manager.save(Payment, payment);
         return true;
       });
       if (did) processed += 1;

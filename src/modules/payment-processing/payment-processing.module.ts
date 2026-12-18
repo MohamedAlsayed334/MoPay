@@ -15,6 +15,7 @@ import { PaymentEvent } from './payment-event.entity';
 import { PaymentFraudHistoryAdapter } from './payment-fraud-history.adapter';
 import { PaymentProcessingController } from './payment-processing.controller';
 import { PaymentProcessingService, PAYMENT_CLOCK, PAYMENT_REQUERY_CONFIG } from './payment-processing.service';
+import { PaymentRequeryPoller } from './payment-requery.poller';
 
 @Module({
   imports: [
@@ -40,6 +41,7 @@ import { PaymentProcessingService, PAYMENT_CLOCK, PAYMENT_REQUERY_CONFIG } from 
     PaymentProcessingService,
     InquiryService,
     PaymentFraudHistoryAdapter,
+    PaymentRequeryPoller,
     { provide: PAYMENT_CLOCK, useValue: { now: () => new Date() } },
     { provide: PAYMENT_REQUERY_CONFIG, useValue: { delaysMinutes: [1, 5, 15], maxAttempts: 3 } },
   ],
