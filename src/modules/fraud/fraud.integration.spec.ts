@@ -1,7 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { createRequire } from 'node:module';
-import { AddressInfo } from 'node:net';
-import { Server } from 'node:http';
 import { INestApplication } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -30,11 +27,7 @@ import { DatabaseModule } from '../platform/database/database.module';
 import { centsToMoney, moneyToCents } from '../platform/money/money';
 import { AccountBlock, BlockType } from './account-block.entity';
 import { FraudModule } from './fraud.module';
-
-const nodeRequire = createRequire(__filename);
-const { createMockServer } = nodeRequire('../../../mocks/server.js') as {
-  createMockServer: () => Server;
-};
+import { startMockBillers, type RunningMockBillers } from '../../testing/mock-billers';
 
 const describeIfInfra = process.env.DATABASE_URL ? describe : describe.skip;
 
@@ -69,14 +62,12 @@ describeIfInfra('Fraud checks: limits, velocity and account blocks (integration,
   let dataSource: DataSource;
   let walletService: AccountsWalletService;
   let catalogService: BillerCatalogService;
-  let mockServer: Server;
+  let mockBillers: RunningMockBillers;
   const previousBaseUrl = process.env.ELECTROCO_BASE_URL;
 
   beforeAll(async () => {
-    mockServer = createMockServer();
-    await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
-    const address = mockServer.address() as AddressInfo;
-    process.env.ELECTROCO_BASE_URL = `http://127.0.0.1:${address.port}`;
+    mockBillers = await startMockBillers();
+    process.env.ELECTROCO_BASE_URL = mockBillers.baseUrl;
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [
@@ -113,8 +104,7 @@ describeIfInfra('Fraud checks: limits, velocity and account blocks (integration,
       process.env.ELECTROCO_BASE_URL = previousBaseUrl;
     }
     await app?.close();
-    mockServer.closeAllConnections?.();
-    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    await mockBillers?.stop();
   });
 
   beforeEach(async () => {
