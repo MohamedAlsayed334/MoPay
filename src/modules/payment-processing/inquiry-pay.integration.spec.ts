@@ -1,7 +1,3 @@
-import { AddressInfo } from 'node:net';
-import { Server } from 'node:http';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { INestApplication } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -28,11 +24,7 @@ import { Payment, PaymentState } from './payment.entity';
 import { PaymentEvent } from './payment-event.entity';
 import { PaymentProcessingModule } from './payment-processing.module';
 import { PaymentProcessingService } from './payment-processing.service';
-
-const importNative = new Function(
-  'specifier',
-  'return import(specifier)',
-) as (specifier: string) => Promise<{ createMockServer: () => Server }>;
+import { startMockBillers, type RunningMockBillers } from '../../testing/mock-billers';
 
 const describeIfInfra = process.env.DATABASE_URL ? describe : describe.skip;
 
@@ -54,20 +46,14 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
   let walletService: AccountsWalletService;
   let catalogService: BillerCatalogService;
   let paymentService: PaymentProcessingService;
-  let mockServer: Server;
+  let mockBillers: RunningMockBillers;
   const previousBaseUrl = process.env.ELECTROCO_BASE_URL;
   const previousAquaCoBaseUrl = process.env.AQUACO_BASE_URL;
 
   beforeAll(async () => {
-    const mockUrl = pathToFileURL(
-      path.resolve(__dirname, '../../../mocks/server.js'),
-    ).href;
-    const { createMockServer } = await importNative(mockUrl);
-    mockServer = createMockServer({ aquacoDelayMs: 0 });
-    await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
-    const address = mockServer.address() as AddressInfo;
-    process.env.ELECTROCO_BASE_URL = `http://127.0.0.1:${address.port}`;
-    process.env.AQUACO_BASE_URL = `http://127.0.0.1:${address.port}`;
+    mockBillers = await startMockBillers();
+    process.env.ELECTROCO_BASE_URL = mockBillers.baseUrl;
+    process.env.AQUACO_BASE_URL = mockBillers.baseUrl;
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [
@@ -108,8 +94,7 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
       process.env.AQUACO_BASE_URL = previousAquaCoBaseUrl;
     }
     await app?.close();
-    mockServer.closeAllConnections?.();
-    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    await mockBillers?.stop();
   });
 
   beforeEach(async () => {

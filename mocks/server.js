@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
+import { createAquaCoMock } from './aquaco.js';
 import { createElectroCoMock } from './electroco.js';
 import { sendJson } from './http.js';
 
@@ -7,8 +8,11 @@ import { sendJson } from './http.js';
  * Independent mock billers platform (phase2-spec section 4).
  * Zero dependencies, no imports from src/. One router file per biller.
  */
-export function createMockServer() {
-  const billers = [createElectroCoMock()];
+export function createMockServer(options = {}) {
+  const billers = [
+    createElectroCoMock(),
+    createAquaCoMock({ delayMs: options.aquacoDelayMs }),
+  ];
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -36,7 +40,11 @@ const isEntryPoint =
 
 if (isEntryPoint) {
   const port = Number(process.env.PORT ?? 4000);
-  const server = createMockServer();
+  const aquacoDelayMs =
+    process.env.AQUACO_DELAY_MS === undefined
+      ? undefined
+      : Number(process.env.AQUACO_DELAY_MS);
+  const server = createMockServer({ aquacoDelayMs });
   server.listen(port, '0.0.0.0', () => {
     console.log(`Mock billers listening on port ${port}`);
   });

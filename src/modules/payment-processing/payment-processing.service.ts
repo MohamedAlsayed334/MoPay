@@ -625,11 +625,11 @@ export class PaymentProcessingService {
 
   /**
    * The single idempotent entry point for biller results (phase2-spec §2):
-   * locks the payment row; CONFIRMED -> Completed and REFUSED -> Failed from
-   * SentToBiller or Unknown, TIMEOUT -> Unknown from SentToBiller.
-   * Duplicates, terminal states and already-applied outcomes are no-ops
-   * returning { applied: false, payment } with no new PaymentEvent.
-   * Unknown reference -> NotFound.
+   * locks the payment row; CONFIRMED -> Completed, REFUSED -> Failed (then
+   * hold release -> Refunded when a hold exists), TIMEOUT -> Unknown from
+   * SentToBiller or Unknown. Duplicates, terminal states and already-applied
+   * outcomes are no-ops returning { applied: false, payment } with no new
+   * PaymentEvent. Unknown reference -> NotFound.
    */
   async applyBillerResult(
     params: ApplyBillerResultParams,
@@ -665,6 +665,29 @@ export class PaymentProcessingService {
       reason: params.reason,
       actorUserId: params.actorUserId,
     });
+    if (params.outcome === 'REFUSED' && target === PaymentState.Failed) {
+      const released = await this.wallets.release({
+        walletId: updated.payerWalletId,
+        amount: updated.total,
+        paymentId: updated.id,
+        transactionId: randomUUID(),
+        actorUserId: params.actorUserId ?? updated.initiatedByUserId,
+        reason: `release hold after biller refusal: ${params.reason ?? 'biller refused'}`,
+        entityManager: manager,
+      });
+      if (released) {
+        const refunded = await this.applyTransition(
+          manager,
+          updated,
+          PaymentState.Refunded,
+          {
+            reason: params.reason ?? 'biller refused; hold released',
+            actorUserId: params.actorUserId,
+          },
+        );
+        return { applied: true, payment: refunded };
+      }
+    }
     return { applied: true, payment: updated };
   }
 

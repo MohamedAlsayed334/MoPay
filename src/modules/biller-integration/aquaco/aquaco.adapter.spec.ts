@@ -1,38 +1,25 @@
-import { AddressInfo } from 'node:net';
-import { Server } from 'node:http';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { AquaCoAdapter } from './aquaco.adapter';
 import {
   BillerUnavailableError,
   BillNotFoundError,
 } from '../biller-gateway';
 import { BillerGatewayFactory } from '../biller-gateway.factory';
-
-type CreateMockServer = (options?: { aquacoDelayMs?: number }) => Server;
-const importNative = new Function(
-  'specifier',
-  'return import(specifier)',
-) as (specifier: string) => Promise<{ createMockServer: CreateMockServer }>;
+import {
+  startMockBillers,
+  type RunningMockBillers,
+} from '../../../testing/mock-billers';
 
 describe('AquaCo SOAP adapter + factory (issue #24, US-15/US-32)', () => {
-  let server: Server;
+  let mock: RunningMockBillers;
   let baseUrl: string;
 
   beforeAll(async () => {
-    const mockUrl = pathToFileURL(
-      path.resolve(__dirname, '../../../../mocks/server.js'),
-    ).href;
-    const { createMockServer } = await importNative(mockUrl);
-    server = createMockServer({ aquacoDelayMs: 0 });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const address = server.address() as AddressInfo;
-    baseUrl = `http://127.0.0.1:${address.port}`;
+    mock = await startMockBillers();
+    baseUrl = mock.baseUrl;
   });
 
   afterAll(async () => {
-    server.closeAllConnections?.();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await mock?.stop();
   });
 
   function adapter(timeoutMs = 1000): AquaCoAdapter {

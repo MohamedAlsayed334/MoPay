@@ -1,37 +1,25 @@
-import { AddressInfo } from 'node:net';
-import { Server } from 'node:http';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { ElectroCoV1Adapter } from './electroco-v1.adapter';
 import {
   BillerUnavailableError,
   BillNotFoundError,
 } from '../biller-gateway';
 import { BillerGatewayFactory } from '../biller-gateway.factory';
-
-const importNative = new Function(
-  'specifier',
-  'return import(specifier)',
-) as (specifier: string) => Promise<{ createMockServer: () => Server }>;
+import {
+  startMockBillers,
+  type RunningMockBillers,
+} from '../../../testing/mock-billers';
 
 describe('ElectroCo v1 adapter + factory (issue #20, US-8/US-9)', () => {
-  let server: Server;
+  let mock: RunningMockBillers;
   let baseUrl: string;
 
   beforeAll(async () => {
-    const mockUrl = pathToFileURL(
-      path.resolve(__dirname, '../../../../mocks/server.js'),
-    ).href;
-    const { createMockServer } = await importNative(mockUrl);
-    server = createMockServer();
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const address = server.address() as AddressInfo;
-    baseUrl = `http://127.0.0.1:${address.port}`;
+    mock = await startMockBillers();
+    baseUrl = mock.baseUrl;
   });
 
   afterAll(async () => {
-    server.closeAllConnections?.();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await mock?.stop();
   });
 
   function adapter(timeoutMs = 1000): ElectroCoV1Adapter {

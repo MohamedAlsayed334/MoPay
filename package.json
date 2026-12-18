@@ -8,8 +8,8 @@
     "start": "node dist/main.js",
     "start:dev": "ts-node src/main.ts",
     "lint": "eslint \"{src,test}/**/*.ts\"",
-    "test": "NODE_OPTIONS=--experimental-vm-modules jest",
-    "test:cov": "NODE_OPTIONS=--experimental-vm-modules jest --coverage --watch=false --runInBand"
+    "test": "jest",
+    "test:cov": "jest --coverage --watch=false --runInBand"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

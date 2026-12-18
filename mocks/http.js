@@ -7,20 +7,32 @@ export function sendJson(res, status, body) {
   res.end(payload);
 }
 
-export function readJson(req) {
+export function sendXml(res, status, xml) {
+  res.writeHead(status, {
+    'content-type': 'application/xml; charset=utf-8',
+    'content-length': Buffer.byteLength(xml),
+  });
+  res.end(xml);
+}
+
+export function readText(req) {
   return new Promise((resolve) => {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
     });
-    req.on('end', () => {
-      try {
-        resolve(raw ? JSON.parse(raw) : {});
-      } catch {
-        resolve(null);
-      }
-    });
-    req.on('error', () => resolve(null));
+    req.on('end', () => resolve(raw));
+    req.on('error', () => resolve(''));
+  });
+}
+
+export function readJson(req) {
+  return readText(req).then((raw) => {
+    try {
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return null;
+    }
   });
 }
 
