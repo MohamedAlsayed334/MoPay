@@ -17,11 +17,13 @@ const describeIfDb = process.env.DATABASE_URL ? describe : describe.skip;
 class FakeSender implements NotificationSender {
   public readonly sent: NotificationSendRequest[] = [];
   public failChannels = new Set<NotificationChannel>();
+  public onSend: (() => Promise<void>) | null = null;
 
   async send(request: NotificationSendRequest): Promise<void> {
     if (this.failChannels.has(request.channel)) {
       throw new Error(`${request.channel} provider down`);
     }
+    if (this.onSend) await this.onSend();
     this.sent.push(request);
   }
 }
@@ -54,6 +56,7 @@ describeIfDb('Notifications consumer (integration, T17)', () => {
   beforeEach(async () => {
     sender.sent.length = 0;
     sender.failChannels.clear();
+    sender.onSend = null;
     await dataSource.query('TRUNCATE "notifications", "notification_inbox" CASCADE');
   });
 
@@ -142,6 +145,51 @@ describeIfDb('Notifications consumer (integration, T17)', () => {
     ]);
     // payment-side effects are outside this worker module; only notifications are recorded.
     expect(sender.sent.filter((s) => s.channel === NotificationChannel.PUSH)).toHaveLength(1);
+  });
+
+  it('records UNDELIVERED rows when notification_target is missing instead of dropping silently', async () => {
+    const message = makeMessage({
+      event_id: randomUUID(),
+      notification_target: null,
+    });
+    await expect(consumer.handleEvent(message)).resolves.toBe(true);
+
+    expect(sender.sent).toHaveLength(0);
+    const rows = (await dataSource.query(
+      'SELECT channel, status, attempt_count, last_error FROM "notifications" ORDER BY channel ASC',
+    )) as Array<{ channel: string; status: string; attempt_count: number; last_error: string | null }>;
+    expect(rows).toEqual([
+      {
+        channel: 'PUSH',
+        status: NotificationStatus.UNDELIVERED,
+        attempt_count: 0,
+        last_error: 'missing notification_target',
+      },
+      {
+        channel: 'SMS',
+        status: NotificationStatus.UNDELIVERED,
+        attempt_count: 0,
+        last_error: 'missing notification_target',
+      },
+    ]);
+  });
+
+  it('persists the attempt as PENDING before calling the external sender', async () => {
+    const seen: Array<{ status: string; attempt_count: number }> = [];
+    sender.onSend = async () => {
+      if (seen.length > 0) return;
+      const rows = (await dataSource.query(
+        'SELECT status, attempt_count FROM "notifications" WHERE channel = $1',
+        [NotificationChannel.SMS],
+      )) as Array<{ status: string; attempt_count: number }>;
+      seen.push(...rows);
+    };
+
+    await consumer.handleEvent(makeMessage());
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0].status).toBe(NotificationStatus.PENDING);
+    expect(seen[0].attempt_count).toBeGreaterThanOrEqual(1);
   });
 
   it('dedupes same event_id redelivery (inbox)', async () => {

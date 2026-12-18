@@ -50,6 +50,7 @@ export class NotificationsService {
       this.logger.warn(
         `Notification skipped for event ${payload.event_id}: missing notification_target`,
       );
+      await this.markMissingTarget(payload, message);
       return;
     }
 
@@ -58,33 +59,69 @@ export class NotificationsService {
     }
   }
 
+  /** A missing target is recorded, not silently acked away. */
+  private async markMissingTarget(
+    payload: OutboxEventPayload,
+    message: string,
+  ): Promise<void> {
+    for (const observer of this.observers) {
+      const notification = await this.getOrCreateNotification(
+        observer.channel,
+        payload,
+        message,
+      );
+      if (notification.status === NotificationStatus.SENT) continue;
+      notification.status = NotificationStatus.UNDELIVERED;
+      notification.lastError = 'missing notification_target';
+      await this.notifications.save(notification);
+    }
+  }
+
+  private async getOrCreateNotification(
+    channel: NotificationChannel,
+    payload: OutboxEventPayload,
+    message: string,
+  ): Promise<Notification> {
+    const existing = await this.notifications.findOne({
+      where: { eventId: payload.event_id, channel },
+    });
+    if (existing) return existing;
+    return this.notifications.create({
+      eventId: payload.event_id,
+      paymentReference: payload.payment_reference,
+      channel,
+      status: NotificationStatus.PENDING,
+      message,
+      attemptCount: 0,
+      lastError: null,
+    });
+  }
+
   private async deliverWithRetry(
     observer: NotificationObserver,
     params: { target: string; message: string; payload: OutboxEventPayload },
   ): Promise<void> {
     const { target, message, payload } = params;
     const channel = observer.channel;
-    const existing = await this.notifications.findOne({
-      where: { eventId: payload.event_id, channel },
-    });
-    if (existing && existing.status === NotificationStatus.SENT) return;
-
-    const notification =
-      existing ??
-      this.notifications.create({
-        eventId: payload.event_id,
-        paymentReference: payload.payment_reference,
-        channel,
-        status: NotificationStatus.PENDING,
-        message,
-        attemptCount: 0,
-        lastError: null,
-      });
-
-    if (notification.status === NotificationStatus.UNDELIVERED) return;
+    const notification = await this.getOrCreateNotification(
+      channel,
+      payload,
+      message,
+    );
+    if (
+      notification.status === NotificationStatus.SENT ||
+      notification.status === NotificationStatus.UNDELIVERED
+    ) {
+      return;
+    }
 
     for (let attempt = notification.attemptCount; attempt < MAX_ATTEMPTS; attempt += 1) {
       notification.attemptCount = attempt + 1;
+      notification.status = NotificationStatus.PENDING;
+      notification.lastError = null;
+      // Persist the attempt before the external send so a crash still
+      // leaves an accurate attempt count and a visible row.
+      await this.notifications.save(notification);
       try {
         await observer.notify({ target, message, payload });
         notification.status = NotificationStatus.SENT;
@@ -92,7 +129,10 @@ export class NotificationsService {
         await this.notifications.save(notification);
         return;
       } catch (err) {
-        notification.lastError = err instanceof Error ? err.message : String(err);
+        notification.lastError = (err instanceof Error
+          ? err.message
+          : String(err)
+        ).slice(0, 500);
         notification.status = NotificationStatus.PENDING;
         await this.notifications.save(notification);
       }
