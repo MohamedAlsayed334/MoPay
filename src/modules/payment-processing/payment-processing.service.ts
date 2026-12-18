@@ -36,6 +36,8 @@ import {
   AttemptType,
 } from '../biller-integration/payment-attempt.entity';
 import { PaymentAttemptService } from '../biller-integration/payment-attempt.service';
+import { FeesService } from '../fees/fees.service';
+import { UserRole } from '../auth/user-role.enum';
 import { FraudService } from '../fraud/fraud.service';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
 import {
@@ -224,6 +226,7 @@ export class PaymentProcessingService {
     private readonly billerCatalog: BillerCatalogService,
     private readonly gateways: BillerGatewayFactory,
     private readonly paymentAttempts: PaymentAttemptService,
+    private readonly fees: FeesService,
     private readonly fraud: FraudService,
     private readonly fraudHistory: PaymentFraudHistoryAdapter,
     @Inject(AUDIT_PORT)
@@ -835,16 +838,25 @@ export class PaymentProcessingService {
     return { processed };
   }
 
-  /** US-9: convert the held total into final charges (amount + fee). */
+  /**
+   * US-9: convert the held total into final charges (amount + fee).
+   * US-17/D-8: an agent-initiated payment also earns the agent a commission
+   * of 40% of the fee actually charged (D-7, rounded half-up), credited from
+   * FEE_INCOME to the agent's wallet in the same transaction. Failed,
+   * rejected or unknown payments never reach this method, so they never
+   * earn commission.
+   */
   private async settleCompletedPayment(
     manager: EntityManager,
     payment: Payment,
   ): Promise<void> {
     const billerClearingWalletId = await this.wallets.getSystemWalletId(
       BILLER_CLEARING_SYSTEM_CODE,
+      manager,
     );
     const feeIncomeWalletId = await this.wallets.getSystemWalletId(
       FEE_INCOME_SYSTEM_CODE,
+      manager,
     );
     await this.wallets.settle({
       payerWalletId: payment.payerWalletId,
@@ -856,6 +868,26 @@ export class PaymentProcessingService {
       transactionId: randomUUID(),
       actorUserId: payment.initiatedByUserId,
       reason: 'settle completed payment',
+      entityManager: manager,
+    });
+
+    const profile = await this.wallets.getPayerProfile(
+      payment.initiatedByUserId,
+      manager,
+    );
+    if (profile.role !== UserRole.AGENT) return;
+
+    const commission = this.fees.calculateCommission(payment.fee);
+    if (moneyToCents(commission) <= 0n) return;
+
+    await this.wallets.creditCommission({
+      agentWalletId: payment.payerWalletId,
+      feeIncomeWalletId,
+      commission,
+      paymentId: payment.id,
+      transactionId: randomUUID(),
+      actorUserId: payment.initiatedByUserId,
+      reason: 'agent commission on completed payment (US-17)',
       entityManager: manager,
     });
   }

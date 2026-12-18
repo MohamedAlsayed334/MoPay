@@ -108,6 +108,7 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
     await dataSource.query(
       'DELETE FROM "biller_services"; DELETE FROM "billers"',
     );
+    await dataSource.query("DELETE FROM \"fee_rules\" WHERE \"rule_type\" = 'PROMOTION'");
   });
 
   async function registerFundedUser(amount: string): Promise<{
@@ -124,6 +125,32 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
     const walletId = response.body.walletId as string;
     await walletService.topUpCard({ ownerUserId: userId, amount });
     return { token: response.body.accessToken as string, userId, walletId };
+  }
+
+  async function registerFundedAgent(amount: string): Promise<{
+    token: string;
+    userId: string;
+    walletId: string;
+  }> {
+    const digits = String(Math.floor(10000000 + Math.random() * 89999999));
+    const phone = `+2011${digits}`;
+    const response = await request(app.getHttpServer())
+      .post('/auth/register')
+      .send({ phone, password: 'correct-password' })
+      .expect(201);
+    const userId = response.body.userId as string;
+    const walletId = response.body.walletId as string;
+    // D-19: agents are created VERIFIED; there is no public endpoint yet.
+    await dataSource.query(
+      `UPDATE "users" SET "role" = 'AGENT', "verification_level" = 'VERIFIED' WHERE "id" = $1`,
+      [userId],
+    );
+    const login = await request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ phone, password: 'correct-password' })
+      .expect(200);
+    await walletService.topUpCard({ ownerUserId: userId, amount });
+    return { token: login.body.accessToken as string, userId, walletId };
   }
 
   async function createElectroCoService(): Promise<string> {
@@ -446,6 +473,145 @@ describeIfInfra('ElectroCo inquiry + happy-path pay (integration, US-8/US-9)', (
     expect(response.status).toBe(400);
     expect(response.body.code).toBe('BILLER_DISABLED');
     expect(await payments.count()).toBe(0);
+  });
+
+  it('US-17/D-8: an agent-initiated payment debits the agent amount plus fee and credits 1.00 commission on completion', async () => {
+    const customer = await registerFundedUser('1000.00');
+    const agent = await registerFundedAgent('1000.00');
+    const billerServiceId = await createElectroCoService();
+
+    const inquiry = await request(app.getHttpServer())
+      .post('/inquiries')
+      .set('Authorization', `Bearer ${agent.token}`)
+      .send({ billerServiceId, accountRef: 'METER-001' })
+      .expect(201);
+    expect(inquiry.body).toMatchObject({
+      amount: '350.00',
+      fee: '2.50',
+      total: '352.50',
+    });
+
+    const paid = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${agent.token}`)
+      .set('Idempotency-Key', 'agent-pay-001')
+      .send({ inquiryId: inquiry.body.id })
+      .expect(201);
+
+    expect(paid.body.state).toBe(PaymentState.Completed);
+    const payment = await payments.findOneByOrFail({
+      reference: paid.body.reference,
+    });
+
+    // Agent: 1000.00 - 352.50 + 1.00 commission = 648.50.
+    expect(await walletService.getBalance(agent.walletId)).toEqual({
+      available: '648.50',
+      held: '0.00',
+    });
+    // The customer's wallet is not charged.
+    expect(await walletService.getBalance(customer.walletId)).toEqual({
+      available: '1000.00',
+      held: '0.00',
+    });
+
+    const paymentLedger = await ledger.find({ where: { paymentId: payment.id } });
+    const commissionEntries = paymentLedger.filter(
+      (entry) => entry.type === 'COMMISSION',
+    );
+    expect(commissionEntries).toHaveLength(2);
+    const agentCommission = commissionEntries.find(
+      (entry) => entry.walletId === agent.walletId,
+    );
+    const feeIncomeCommission = commissionEntries.find(
+      (entry) => entry.walletId !== agent.walletId,
+    );
+    expect(agentCommission?.amount).toBe('1.00');
+    expect(feeIncomeCommission?.amount).toBe('-1.00');
+
+    const sum = await dataSource.query(
+      'SELECT COALESCE(SUM(amount), 0) AS sum FROM ledger_entries WHERE payment_id = $1',
+      [payment.id],
+    );
+    expect(sum[0].sum).toBe('0.00');
+  });
+
+  it('US-17: a failed agent-initiated payment credits no commission', async () => {
+    const agent = await registerFundedAgent('1000.00');
+    const billerServiceId = await createAquaCoService();
+
+    const inquiry = await request(app.getHttpServer())
+      .post('/inquiries')
+      .set('Authorization', `Bearer ${agent.token}`)
+      .send({ billerServiceId, accountRef: 'WATER-REFUSE' })
+      .expect(201);
+
+    const paid = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${agent.token}`)
+      .set('Idempotency-Key', 'agent-pay-fail-001')
+      .send({ inquiryId: inquiry.body.id })
+      .expect(201);
+
+    expect(paid.body.state).toBe(PaymentState.Refunded);
+    const payment = await payments.findOneByOrFail({
+      reference: paid.body.reference,
+    });
+    const paymentEvents = await events.find({
+      where: { paymentId: payment.id },
+      order: { createdAt: 'ASC' },
+    });
+    expect(paymentEvents.map((e) => e.toState)).toContain(PaymentState.Failed);
+
+    expect(await walletService.getBalance(agent.walletId)).toEqual({
+      available: '1000.00',
+      held: '0.00',
+    });
+    const commissionEntries = await ledger.find({
+      where: { paymentId: payment.id, type: 'COMMISSION' },
+    });
+    expect(commissionEntries).toHaveLength(0);
+  });
+
+  it('US-17/D-7: a promotion that makes the fee 0 credits no commission', async () => {
+    const agent = await registerFundedAgent('1000.00');
+    const billerServiceId = await createElectroCoService();
+    await dataSource.query(
+      `INSERT INTO "fee_rules"
+        ("biller_service_id", "category", "rule_type", "promotion_start", "promotion_end", "active")
+       VALUES ($1, NULL, 'PROMOTION', now() - interval '1 hour', now() + interval '1 hour', true)`,
+      [billerServiceId],
+    );
+
+    const inquiry = await request(app.getHttpServer())
+      .post('/inquiries')
+      .set('Authorization', `Bearer ${agent.token}`)
+      .send({ billerServiceId, accountRef: 'METER-001' })
+      .expect(201);
+    expect(inquiry.body).toMatchObject({
+      amount: '350.00',
+      fee: '0.00',
+      total: '350.00',
+    });
+
+    const paid = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${agent.token}`)
+      .set('Idempotency-Key', 'agent-pay-promo-001')
+      .send({ inquiryId: inquiry.body.id })
+      .expect(201);
+
+    expect(paid.body.state).toBe(PaymentState.Completed);
+    const payment = await payments.findOneByOrFail({
+      reference: paid.body.reference,
+    });
+    expect(await walletService.getBalance(agent.walletId)).toEqual({
+      available: '650.00',
+      held: '0.00',
+    });
+    const commissionEntries = await ledger.find({
+      where: { paymentId: payment.id, type: 'COMMISSION' },
+    });
+    expect(commissionEntries).toHaveLength(0);
   });
 
   it('D-6: an expired inquiry is refused and creates no payment', async () => {
