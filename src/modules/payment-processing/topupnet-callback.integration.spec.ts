@@ -331,6 +331,9 @@ describeIfInfra('TopUpNet async accept + callbacks (integration, US-14/HC6)', ()
         (row) => (row.responsePayload as { duplicate?: boolean })?.duplicate === true,
       ),
     ).toBe(true);
+    expect(callbackRows.map((row) => row.outcome).sort()).toEqual(
+      [AttemptOutcome.CONFIRMED, AttemptOutcome.DUPLICATE].sort(),
+    );
 
     const duplicateAudit = await audits.find({
       where: { action: 'TOPUPNET_CALLBACK_DUPLICATE' },
@@ -448,5 +451,41 @@ describeIfInfra('TopUpNet async accept + callbacks (integration, US-14/HC6)', ()
       available: '898.50',
       held: '101.50',
     });
+  });
+
+  it('D-11: recovers a SentToBiller payment whose callback schedule was never persisted', async () => {
+    const user = await registerFundedUser('1000.00');
+    const billerServiceId = await createTopUpNetService();
+    stubGateway = {
+      inquire: jest.fn().mockResolvedValue({
+        amount: '100.00',
+        billerReference: 'TU-BILL-STUB',
+      }),
+      pay: jest.fn().mockResolvedValue({
+        outcome: 'ACCEPTED',
+        billerReference: 'TU-PAY-STUB',
+      }),
+      requery: jest.fn().mockResolvedValue({ outcome: 'TIMEOUT' }),
+    };
+
+    const { paid } = await payTopUpNet(
+      user.token,
+      billerServiceId,
+      '01012345678',
+    );
+    const accepted = await payments.findOneByOrFail({
+      reference: paid.reference,
+    });
+    await dataSource.query(
+      'UPDATE payments SET next_requery_at = NULL, updated_at = $2 WHERE id = $1',
+      [accepted.id, '2026-12-18T09:30:00.000Z'],
+    );
+
+    now = new Date('2026-12-18T10:31:00.000Z');
+    await paymentService.processDueRequeries();
+
+    const timedOut = await payments.findOneByOrFail({ id: accepted.id });
+    expect(timedOut.state).toBe(PaymentState.Unknown);
+    expect(timedOut.nextRequeryAt).toEqual(new Date('2026-12-18T10:32:00.000Z'));
   });
 });

@@ -18,6 +18,7 @@ export enum AttemptOutcome {
   ACCEPTED = 'ACCEPTED',
   TIMEOUT = 'TIMEOUT',
   ERROR = 'ERROR',
+  DUPLICATE = 'DUPLICATE',
 }
 
 /**

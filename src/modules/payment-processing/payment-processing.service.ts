@@ -8,7 +8,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, LessThanOrEqual, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  IsNull,
+  LessThanOrEqual,
+  Repository,
+} from 'typeorm';
 import {
   AccountsWalletService,
   InsufficientFundsError,
@@ -626,10 +632,17 @@ export class PaymentProcessingService {
    */
   async processDueRequeries(): Promise<{ processed: number }> {
     const now = this.now();
+    const timeoutMinutes = this.requeryConfig.callbackTimeoutMinutes ?? 30;
+    const callbackCutoff = new Date(now.getTime() - timeoutMinutes * 60_000);
     const due = await this.payments.find({
       where: [
         { state: PaymentState.Unknown, nextRequeryAt: LessThanOrEqual(now) },
         { state: PaymentState.SentToBiller, nextRequeryAt: LessThanOrEqual(now) },
+        {
+          state: PaymentState.SentToBiller,
+          nextRequeryAt: IsNull(),
+          updatedAt: LessThanOrEqual(callbackCutoff),
+        },
       ],
       order: { nextRequeryAt: 'ASC', createdAt: 'ASC' },
       take: 50,
@@ -644,13 +657,19 @@ export class PaymentProcessingService {
           where: { id: candidate.id },
           lock: { mode: 'pessimistic_write' },
         });
-        if (
-          !payment ||
-          (payment.state !== PaymentState.Unknown &&
-            payment.state !== PaymentState.SentToBiller) ||
-          !payment.nextRequeryAt ||
-          payment.nextRequeryAt.getTime() > now.getTime()
-        ) {
+        if (!payment) return null;
+        const isDueUnknown =
+          payment.state === PaymentState.Unknown &&
+          payment.nextRequeryAt !== null &&
+          payment.nextRequeryAt.getTime() <= now.getTime();
+        // D-11 crash recovery: an accepted payment whose callback schedule
+        // was never persisted is still recovered after the timeout.
+        const isOverdueSentToBiller =
+          payment.state === PaymentState.SentToBiller &&
+          (payment.nextRequeryAt === null
+            ? payment.updatedAt.getTime() <= callbackCutoff.getTime()
+            : payment.nextRequeryAt.getTime() <= now.getTime());
+        if (!isDueUnknown && !isOverdueSentToBiller) {
           return null;
         }
         payment.nextRequeryAt = new Date(now.getTime() + 30_000);
@@ -1026,11 +1045,13 @@ export class PaymentProcessingService {
         state: result.payment.state,
         duplicate: !result.applied,
       },
-      billerErrorCode: outcome === 'REFUSED' ? reason : null,
-      outcome:
-        outcome === 'CONFIRMED'
+      billerErrorCode:
+        result.applied && outcome === 'REFUSED' ? reason : null,
+      outcome: result.applied
+        ? outcome === 'CONFIRMED'
           ? AttemptOutcome.CONFIRMED
-          : AttemptOutcome.REFUSED,
+          : AttemptOutcome.REFUSED
+        : AttemptOutcome.DUPLICATE,
     });
 
     return { applied: result.applied, reference, state: result.payment.state };
