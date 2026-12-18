@@ -2,6 +2,7 @@ import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { createAquaCoMock } from './aquaco.js';
 import { createElectroCoMock } from './electroco.js';
+import { createTopUpNetMock } from './topupnet.js';
 import { sendJson } from './http.js';
 
 /**
@@ -12,6 +13,7 @@ export function createMockServer(options = {}) {
   const billers = [
     createElectroCoMock(),
     createAquaCoMock({ delayMs: options.aquacoDelayMs }),
+    createTopUpNetMock({ callbackDelayMs: options.topupnetCallbackDelayMs }),
   ];
 
   const server = http.createServer(async (req, res) => {
@@ -44,7 +46,11 @@ if (isEntryPoint) {
     process.env.AQUACO_DELAY_MS === undefined
       ? undefined
       : Number(process.env.AQUACO_DELAY_MS);
-  const server = createMockServer({ aquacoDelayMs });
+  const topupnetCallbackDelayMs =
+    process.env.TOPUPNET_CALLBACK_DELAY_MS === undefined
+      ? undefined
+      : Number(process.env.TOPUPNET_CALLBACK_DELAY_MS);
+  const server = createMockServer({ aquacoDelayMs, topupnetCallbackDelayMs });
   server.listen(port, '0.0.0.0', () => {
     console.log(`Mock billers listening on port ${port}`);
   });

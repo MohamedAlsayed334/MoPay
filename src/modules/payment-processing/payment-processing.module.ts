@@ -19,20 +19,33 @@ import { PaymentFraudHistoryAdapter } from './payment-fraud-history.adapter';
 import { PaymentProcessingController } from './payment-processing.controller';
 import { PaymentProcessingService, PAYMENT_CLOCK, PAYMENT_REQUERY_CONFIG } from './payment-processing.service';
 import { PaymentRequeryPoller } from './payment-requery.poller';
+import { TopUpNetCallbackController } from './topupnet-callback.controller';
 
 const DEFAULT_REQUERY_DELAYS_MINUTES = [1, 5, 15];
 const DEFAULT_REQUERY_MAX_ATTEMPTS = 3;
+const DEFAULT_CALLBACK_TIMEOUT_MINUTES = 30;
 
-function readRequeryConfig(): { delaysMinutes: number[]; maxAttempts: number } {
+function readRequeryConfig(): {
+  delaysMinutes: number[];
+  maxAttempts: number;
+  callbackTimeoutMinutes: number;
+} {
   const delays = (process.env.PAYMENT_REQUERY_DELAYS_MINUTES ?? '')
     .split(',')
     .map((value) => Number(value.trim()))
     .filter((value) => Number.isFinite(value) && value > 0);
   const maxAttempts = Number(process.env.PAYMENT_REQUERY_MAX_ATTEMPTS ?? DEFAULT_REQUERY_MAX_ATTEMPTS);
+  const callbackTimeout = Number(
+    process.env.TOPUPNET_CALLBACK_TIMEOUT_MINUTES ?? DEFAULT_CALLBACK_TIMEOUT_MINUTES,
+  );
   return {
     delaysMinutes: delays.length > 0 ? delays : DEFAULT_REQUERY_DELAYS_MINUTES,
     maxAttempts:
       Number.isInteger(maxAttempts) && maxAttempts > 0 ? maxAttempts : DEFAULT_REQUERY_MAX_ATTEMPTS,
+    callbackTimeoutMinutes:
+      Number.isFinite(callbackTimeout) && callbackTimeout > 0
+        ? callbackTimeout
+        : DEFAULT_CALLBACK_TIMEOUT_MINUTES,
   };
 }
 
@@ -56,7 +69,11 @@ function readRequeryConfig(): { delaysMinutes: number[]; maxAttempts: number } {
     FraudModule,
     TypeOrmModule.forFeature([Payment, PaymentEvent, Inquiry, OutboxEvent]),
   ],
-  controllers: [PaymentProcessingController, InquiriesController],
+  controllers: [
+    PaymentProcessingController,
+    InquiriesController,
+    TopUpNetCallbackController,
+  ],
   providers: [
     PaymentProcessingService,
     InquiryService,

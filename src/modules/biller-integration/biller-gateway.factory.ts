@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { BillerGateway } from './biller-gateway';
 import { AquaCoAdapter } from './aquaco/aquaco.adapter';
 import { ElectroCoV1Adapter } from './electroco/electroco-v1.adapter';
+import { TopUpNetAdapter } from './topupnet/topupnet.adapter';
 
 export interface BillerGatewayFactoryOptions {
   electrocoBaseUrl: string;
@@ -9,6 +10,9 @@ export interface BillerGatewayFactoryOptions {
   electrocoTimeoutMs?: number;
   aquacoTimeoutMs?: number;
   electrocoApiVersion?: string;
+  topupnetBaseUrl?: string;
+  topupnetTimeoutMs?: number;
+  topupnetCallbackUrl?: string;
 }
 
 /**
@@ -41,6 +45,15 @@ export class BillerGatewayFactory {
       return new AquaCoAdapter({
         baseUrl: this.options.aquacoBaseUrl,
         timeoutMs: this.options.aquacoTimeoutMs,
+      });
+    }
+    if (code === 'TOPUPNET') {
+      return new TopUpNetAdapter({
+        baseUrl: this.options.topupnetBaseUrl ?? this.options.electrocoBaseUrl,
+        timeoutMs: this.options.topupnetTimeoutMs ?? this.options.electrocoTimeoutMs,
+        callbackUrl:
+          this.options.topupnetCallbackUrl ??
+          'http://localhost:3000/callbacks/topupnet',
       });
     }
     throw new BadRequestException(`Unsupported biller code: ${billerCode}`);

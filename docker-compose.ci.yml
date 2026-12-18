@@ -9,6 +9,12 @@ services:
     build:
       args:
         NODE_IMAGE: public.ecr.aws/docker/library/node:24-alpine
+    environment:
+      # CI only runs health/OpenAPI smoke checks against the containers and
+      # then runs Jest against the same Postgres. Disable background pollers
+      # so the live app cannot race tests that assert PENDING outbox rows.
+      OUTBOX_POLL_INTERVAL_MS: 0
+      PAYMENT_REQUERY_POLL_MS: 0
   worker:
     build:
       args:

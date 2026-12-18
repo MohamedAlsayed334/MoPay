@@ -32,12 +32,23 @@ async function waitForHealth(baseUrl: string): Promise<void> {
   throw new Error('Mock billers did not start');
 }
 
-/** Starts mocks/server.js on a free port with zero AquaCo latency. */
-export async function startMockBillers(): Promise<RunningMockBillers> {
+/**
+ * Starts mocks/server.js on a free port with zero AquaCo latency.
+ * TopUpNet callbacks default to 100ms so a pay response can return first;
+ * tests that must not receive a callback pass a larger delay.
+ */
+export async function startMockBillers(
+  options: { topupnetCallbackDelayMs?: number } = {},
+): Promise<RunningMockBillers> {
   const port = await getFreePort();
   const script = path.resolve(__dirname, '../../mocks/server.js');
   const child = spawn(process.execPath, [script], {
-    env: { ...process.env, PORT: String(port), AQUACO_DELAY_MS: '0' },
+    env: {
+      ...process.env,
+      PORT: String(port),
+      AQUACO_DELAY_MS: '0',
+      TOPUPNET_CALLBACK_DELAY_MS: String(options.topupnetCallbackDelayMs ?? 100),
+    },
     stdio: 'ignore',
   });
   const baseUrl = `http://127.0.0.1:${port}`;
