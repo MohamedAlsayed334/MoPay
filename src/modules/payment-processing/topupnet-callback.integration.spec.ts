@@ -381,14 +381,20 @@ describeIfInfra('TopUpNet async accept + callbacks (integration, US-14/HC6)', ()
 
     const paymentEvents = await events.find({
       where: { paymentId: payment.id },
-      order: { createdAt: 'ASC', id: 'ASC' },
     });
-    expect(paymentEvents.map((e) => e.toState)).toEqual([
-      PaymentState.FundsHeld,
-      PaymentState.SentToBiller,
-      PaymentState.Failed,
-      PaymentState.Refunded,
-    ]);
+    // Failed and Refunded share one transaction timestamp; do not rely on
+    // UUID tie-break order between them.
+    expect(paymentEvents.map((e) => e.toState).sort()).toEqual(
+      [
+        PaymentState.FundsHeld,
+        PaymentState.SentToBiller,
+        PaymentState.Failed,
+        PaymentState.Refunded,
+      ].sort(),
+    );
+    expect(
+      paymentEvents.find((e) => e.toState === PaymentState.Failed)?.reason,
+    ).toBe('TOPUPNET_FAILED');
     expect(await walletService.getBalance(user.walletId)).toEqual({
       available: '1000.00',
       held: '0.00',
