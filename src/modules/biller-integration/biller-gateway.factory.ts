@@ -1,10 +1,13 @@
 import { BadRequestException } from '@nestjs/common';
 import { BillerGateway } from './biller-gateway';
+import { AquaCoAdapter } from './aquaco/aquaco.adapter';
 import { ElectroCoV1Adapter } from './electroco/electroco-v1.adapter';
 
 export interface BillerGatewayFactoryOptions {
   electrocoBaseUrl: string;
+  aquacoBaseUrl: string;
   electrocoTimeoutMs?: number;
+  aquacoTimeoutMs?: number;
   electrocoApiVersion?: string;
 }
 
@@ -33,6 +36,12 @@ export class BillerGatewayFactory {
       throw new BadRequestException(
         `Unsupported ElectroCo API version: ${this.options.electrocoApiVersion}`,
       );
+    }
+    if (code === 'AQUACO') {
+      return new AquaCoAdapter({
+        baseUrl: this.options.aquacoBaseUrl,
+        timeoutMs: this.options.aquacoTimeoutMs,
+      });
     }
     throw new BadRequestException(`Unsupported biller code: ${billerCode}`);
   }

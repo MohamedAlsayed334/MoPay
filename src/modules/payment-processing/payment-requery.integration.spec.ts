@@ -183,7 +183,7 @@ describeIfInfra('Timeout to Unknown + DB-scheduled re-queries (integration, US-1
     expect(requeryAttempts[0].outcome).toBe('CONFIRMED');
   });
 
-  it('US-13: re-query refusal moves Unknown to Failed (then refund path remains separate)', async () => {
+  it('US-13: re-query refusal moves Unknown to Failed then auto-refunds the hold (US-32/HC3)', async () => {
     const created = await createUnknownPayment();
     gateway.requery.mockResolvedValue({ outcome: 'REFUSED', reason: 'BILLER_REFUSED' });
 
@@ -191,8 +191,26 @@ describeIfInfra('Timeout to Unknown + DB-scheduled re-queries (integration, US-1
     await service.processDueRequeries();
 
     const payment = await payments.findOneByOrFail({ reference: created.reference });
-    expect(payment.state).toBe(PaymentState.Failed);
+    expect(payment.state).toBe(PaymentState.Refunded);
     expect(payment.nextRequeryAt).toBeNull();
+    expect(payment.requeryCount).toBe(1);
+
+    expect(await walletService.getBalance(created.walletId)).toEqual({
+      available: '1000.00',
+      held: '0.00',
+    });
+
+    const rows = await events.find({
+      where: { paymentId: payment.id },
+      order: { createdAt: 'ASC' },
+    });
+    expect(rows.map((r) => r.toState)).toEqual([
+      PaymentState.FundsHeld,
+      PaymentState.SentToBiller,
+      PaymentState.Unknown,
+      PaymentState.Failed,
+      PaymentState.Refunded,
+    ]);
   });
 
   it('US-13/D-10: three inconclusive re-queries leave payment Unknown with no auto refund', async () => {

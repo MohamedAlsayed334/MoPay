@@ -812,11 +812,11 @@ export class PaymentProcessingService {
 
   /**
    * The single idempotent entry point for biller results (phase2-spec §2):
-   * locks the payment row; CONFIRMED -> Completed and REFUSED -> Failed from
-   * SentToBiller or Unknown, TIMEOUT -> Unknown from SentToBiller.
-   * Duplicates, terminal states and already-applied outcomes are no-ops
-   * returning { applied: false, payment } with no new PaymentEvent.
-   * Unknown reference -> NotFound.
+   * locks the payment row; CONFIRMED -> Completed, REFUSED -> Failed (then
+   * hold release -> Refunded when a hold exists), TIMEOUT -> Unknown from
+   * SentToBiller or Unknown. Duplicates, terminal states and already-applied
+   * outcomes are no-ops returning { applied: false, payment } with no new
+   * PaymentEvent. Unknown reference -> NotFound.
    */
   async applyBillerResult(
     params: ApplyBillerResultParams,
@@ -852,7 +852,46 @@ export class PaymentProcessingService {
       reason: params.reason,
       actorUserId: params.actorUserId,
     });
+    if (params.outcome === 'REFUSED' && target === PaymentState.Failed) {
+      const finalPayment = await this.refundRefusedPayment(
+        manager,
+        updated,
+        params,
+      );
+      return { applied: true, payment: finalPayment };
+    }
     return { applied: true, payment: updated };
+  }
+
+  /** US-32/HC3: release the held total and move Failed -> Refunded atomically. */
+  private async refundRefusedPayment(
+    manager: EntityManager,
+    payment: Payment,
+    params: ApplyBillerResultParams,
+  ): Promise<Payment> {
+    const released = await this.wallets.release({
+      walletId: payment.payerWalletId,
+      amount: payment.total,
+      paymentId: payment.id,
+      transactionId: randomUUID(),
+      actorUserId: params.actorUserId ?? payment.initiatedByUserId,
+      reason: `release hold after biller refusal: ${params.reason ?? 'biller refused'}`,
+      entityManager: manager,
+    });
+    if (!released) {
+      this.logger.warn(
+        `Refused payment ${payment.reference} has no hold to release; marking Refunded without wallet movement`,
+      );
+    }
+
+    return this.applyTransition(manager, payment, PaymentState.Refunded, {
+      reason:
+        params.reason ??
+        (released
+          ? 'biller refused; hold released'
+          : 'biller refused; no hold to release'),
+      actorUserId: params.actorUserId,
+    });
   }
 
   /**

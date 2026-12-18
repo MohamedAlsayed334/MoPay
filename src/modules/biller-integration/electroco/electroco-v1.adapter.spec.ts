@@ -1,32 +1,25 @@
-import { createRequire } from 'node:module';
-import { AddressInfo } from 'node:net';
-import { Server } from 'node:http';
 import { ElectroCoV1Adapter } from './electroco-v1.adapter';
 import {
   BillerUnavailableError,
   BillNotFoundError,
 } from '../biller-gateway';
 import { BillerGatewayFactory } from '../biller-gateway.factory';
-
-const nodeRequire = createRequire(__filename);
-const { createMockServer } = nodeRequire('../../../../mocks/server.js') as {
-  createMockServer: () => Server;
-};
+import {
+  startMockBillers,
+  type RunningMockBillers,
+} from '../../../testing/mock-billers';
 
 describe('ElectroCo v1 adapter + factory (issue #20, US-8/US-9)', () => {
-  let server: Server;
+  let mock: RunningMockBillers;
   let baseUrl: string;
 
   beforeAll(async () => {
-    server = createMockServer();
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const address = server.address() as AddressInfo;
-    baseUrl = `http://127.0.0.1:${address.port}`;
+    mock = await startMockBillers();
+    baseUrl = mock.baseUrl;
   });
 
   afterAll(async () => {
-    server.closeAllConnections?.();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await mock?.stop();
   });
 
   function adapter(timeoutMs = 1000): ElectroCoV1Adapter {
@@ -92,7 +85,9 @@ describe('ElectroCo v1 adapter + factory (issue #20, US-8/US-9)', () => {
   it('Factory: returns the ElectroCo v1 adapter for the ELECTROCO biller code', () => {
     const factory = new BillerGatewayFactory({
       electrocoBaseUrl: baseUrl,
+      aquacoBaseUrl: baseUrl,
       electrocoTimeoutMs: 1000,
+      aquacoTimeoutMs: 1000,
       electrocoApiVersion: 'v1',
     });
     const gateway = factory.forBiller('electroco');
@@ -104,15 +99,19 @@ describe('ElectroCo v1 adapter + factory (issue #20, US-8/US-9)', () => {
     expect(() =>
       new BillerGatewayFactory({
         electrocoBaseUrl: baseUrl,
+        aquacoBaseUrl: baseUrl,
         electrocoTimeoutMs: 1000,
+        aquacoTimeoutMs: 1000,
         electrocoApiVersion: 'v1',
-      }).forBiller('AQUACO'),
+      }).forBiller('TOPUPNET'),
     ).toThrow(/unsupported biller/i);
 
     expect(() =>
       new BillerGatewayFactory({
         electrocoBaseUrl: baseUrl,
+        aquacoBaseUrl: baseUrl,
         electrocoTimeoutMs: 1000,
+        aquacoTimeoutMs: 1000,
         electrocoApiVersion: 'v9',
       }).forBiller('ELECTROCO'),
     ).toThrow(/unsupported electroco api version/i);
