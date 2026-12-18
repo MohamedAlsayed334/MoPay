@@ -164,7 +164,7 @@ describeIfInfra('Payment state machine + ApplyBillerResult (integration)', () =>
     });
   });
 
-  it('applyBillerResult TIMEOUT moves SentToBiller -> Unknown, and REFUSED then moves Unknown -> Failed', async () => {
+  it('applyBillerResult TIMEOUT moves SentToBiller -> Unknown, and REFUSED then moves Unknown -> Failed then auto-refunds (US-32/HC3)', async () => {
     const payment = await createPaymentAt(PaymentState.SentToBiller);
 
     const timedOut = await service.applyBillerResult({
@@ -190,13 +190,17 @@ describeIfInfra('Payment state machine + ApplyBillerResult (integration)', () =>
       reason: 'biller later refuses',
     });
     expect(refused.applied).toBe(true);
-    expect(refused.payment.state).toBe(PaymentState.Failed);
+    expect(refused.payment.state).toBe(PaymentState.Refunded);
 
-    const refunded = await service.transition(payment.id, {
-      to: PaymentState.Refunded,
-      reason: 'hold released to the wallet',
+    const rows = await events.find({
+      where: { paymentId: payment.id },
+      order: { createdAt: 'ASC' },
     });
-    expect(refunded.state).toBe(PaymentState.Refunded);
+    expect(rows.map((event) => event.toState)).toEqual([
+      PaymentState.Unknown,
+      PaymentState.Failed,
+      PaymentState.Refunded,
+    ]);
   });
 
   it('applyBillerResult with an unknown reference is NotFound', async () => {

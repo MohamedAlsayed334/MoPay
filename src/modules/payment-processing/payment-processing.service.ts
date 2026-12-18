@@ -747,13 +747,17 @@ export class PaymentProcessingService {
       entityManager: manager,
     });
     if (!released) {
-      throw new BadRequestException(
-        `Cannot refund refused payment ${payment.reference}: no hold found to release`,
+      this.logger.warn(
+        `Refused payment ${payment.reference} has no hold to release; marking Refunded without wallet movement`,
       );
     }
 
     return this.applyTransition(manager, payment, PaymentState.Refunded, {
-      reason: params.reason ?? 'biller refused; hold released',
+      reason:
+        params.reason ??
+        (released
+          ? 'biller refused; hold released'
+          : 'biller refused; no hold to release'),
       actorUserId: params.actorUserId,
     });
   }
