@@ -87,6 +87,12 @@ HC1-HC7 run against real Postgres and Redis in CI (DB-gated `describeIfInfra` sp
 npm run lint
 npm run build
 npm run test:cov
+RUN_PERF_TESTS=1 npm run test:perf
+curl -sf http://localhost:3000/api-json | node scripts/check-openapi.js
 ```
 
 `npm run test:cov` needs Postgres and Redis (CI starts them with `docker compose up -d --build --wait`). The coverage threshold in `package.json` fails the command if domain line coverage drops below 70%.
+
+`npm run test:perf` (PR #71) runs the isolated NFR-1 (1,000 concurrent/duplicate requests across 50 wallets) and NFR-2 (100 payments/s for 60 s, PayLink-side p95 < 300 ms) volume suite in `src/modules/payment-processing/payment-processing.performance.integration.spec.ts`. CI runs it in its own `performance (NFR-1/NFR-2)` job with a fresh compose stack so it cannot interfere with the shared coverage database.
+
+`scripts/check-openapi.js` (PR #80) validates that `/api-json` is OpenAPI 3.x, includes `/health`, exposes zero `/internal/*` paths, and documents at least 20 operations (29 public endpoints on `origin/main` commit `a075248`).
