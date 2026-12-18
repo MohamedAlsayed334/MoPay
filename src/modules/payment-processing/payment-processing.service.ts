@@ -666,29 +666,37 @@ export class PaymentProcessingService {
       actorUserId: params.actorUserId,
     });
     if (params.outcome === 'REFUSED' && target === PaymentState.Failed) {
-      const released = await this.wallets.release({
-        walletId: updated.payerWalletId,
-        amount: updated.total,
-        paymentId: updated.id,
-        transactionId: randomUUID(),
-        actorUserId: params.actorUserId ?? updated.initiatedByUserId,
-        reason: `release hold after biller refusal: ${params.reason ?? 'biller refused'}`,
-        entityManager: manager,
-      });
-      if (released) {
-        const refunded = await this.applyTransition(
-          manager,
-          updated,
-          PaymentState.Refunded,
-          {
-            reason: params.reason ?? 'biller refused; hold released',
-            actorUserId: params.actorUserId,
-          },
-        );
-        return { applied: true, payment: refunded };
-      }
+      const finalPayment = await this.refundRefusedPayment(
+        manager,
+        updated,
+        params,
+      );
+      return { applied: true, payment: finalPayment };
     }
     return { applied: true, payment: updated };
+  }
+
+  /** US-32/HC3: release the held total and move Failed -> Refunded atomically. */
+  private async refundRefusedPayment(
+    manager: EntityManager,
+    payment: Payment,
+    params: ApplyBillerResultParams,
+  ): Promise<Payment> {
+    const released = await this.wallets.release({
+      walletId: payment.payerWalletId,
+      amount: payment.total,
+      paymentId: payment.id,
+      transactionId: randomUUID(),
+      actorUserId: params.actorUserId ?? payment.initiatedByUserId,
+      reason: `release hold after biller refusal: ${params.reason ?? 'biller refused'}`,
+      entityManager: manager,
+    });
+    if (!released) return payment;
+
+    return this.applyTransition(manager, payment, PaymentState.Refunded, {
+      reason: params.reason ?? 'biller refused; hold released',
+      actorUserId: params.actorUserId,
+    });
   }
 
   /**
