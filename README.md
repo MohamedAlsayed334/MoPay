@@ -30,6 +30,9 @@ Expected response: `{ "status": "ok" }`.
 
 Stop with `docker compose down`. For the main-branch deploy job, health check
 and rollback steps, see [docs/deploy-runbook.md](docs/deploy-runbook.md).
+For the architecture trade-offs and the deployment options, see
+[docs/architecture-quality-analysis.md](docs/architecture-quality-analysis.md)
+and [docs/deployment-comparison.md](docs/deployment-comparison.md).
 
 ## Demo client: CLI and web page
 
