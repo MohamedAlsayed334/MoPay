@@ -152,9 +152,14 @@ describeIfInfra('Outbox event writes on payment transitions (integration, T16)',
       payload: Record<string, unknown>;
     }>;
 
-    expect(rows.map((r) => r.event_type)).toEqual([
+    const eventTypes = rows.map((r) => r.event_type);
+    expect(eventTypes.slice(0, 2)).toEqual([
       'PaymentSentToBiller',
       'PaymentBecameUnknown',
+    ]);
+    // Failed + auto-refund (US-32) happen in the same tx so created_at can tie;
+    // assert both are present without relying on UUID tie-break ordering.
+    expect(eventTypes.slice(2).sort()).toEqual([
       'PaymentFailed',
       'PaymentRefunded',
     ]);
