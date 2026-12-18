@@ -1,4 +1,4 @@
-﻿import { assertPositiveMoney } from '../../platform/money/money';
+import { assertPositiveMoney } from '../../platform/money/money';
 import {
   BillerGateway,
   BillerInquiryRequest,
