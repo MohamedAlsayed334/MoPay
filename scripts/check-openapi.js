@@ -15,6 +15,10 @@ const HTTP_METHODS = new Set([
   'trace',
 ]);
 
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 function fail(message) {
   process.stderr.write(`${message}\n`);
   process.exit(1);
@@ -29,7 +33,7 @@ function main() {
     fail('OpenAPI check failed: input is not valid JSON');
   }
 
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+  if (!isPlainObject(doc)) {
     fail('OpenAPI check failed: document must be a JSON object');
   }
 
@@ -39,12 +43,12 @@ function main() {
     );
   }
 
-  if (!doc.paths || typeof doc.paths !== 'object' || Array.isArray(doc.paths)) {
+  if (!isPlainObject(doc.paths)) {
     fail('OpenAPI check failed: missing paths object');
   }
 
   const pathKeys = Object.keys(doc.paths);
-  if (!doc.paths['/health'] || typeof doc.paths['/health'] !== 'object') {
+  if (!isPlainObject(doc.paths['/health'])) {
     fail('OpenAPI check failed: missing /health path');
   }
 
@@ -58,16 +62,11 @@ function main() {
   let endpointCount = 0;
   for (const pathKey of pathKeys) {
     const item = doc.paths[pathKey];
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    if (!isPlainObject(item)) {
       continue;
     }
     for (const [key, value] of Object.entries(item)) {
-      if (
-        HTTP_METHODS.has(key.toLowerCase()) &&
-        value &&
-        typeof value === 'object' &&
-        !Array.isArray(value)
-      ) {
+      if (HTTP_METHODS.has(key.toLowerCase()) && isPlainObject(value)) {
         endpointCount += 1;
       }
     }
