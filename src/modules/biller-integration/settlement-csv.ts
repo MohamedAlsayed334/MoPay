@@ -1,7 +1,10 @@
 import { normalizeMoney } from '../platform/money/money';
 import { SettlementRecord } from './settlement.port';
 
-const EXPECTED_HEADER = ['reference', 'meter_number', 'amount', 'paid_at'];
+const EXPECTED_HEADERS = [
+  ['reference', 'meter_number', 'amount', 'paid_at'],
+  ['reference', 'account_ref', 'amount', 'paid_at'],
+];
 
 /**
  * Parse the ElectroCo settlement CSV (header reference,meter_number,amount,
@@ -32,7 +35,8 @@ export function parseSettlementCsv(csv: string): SettlementRecord[] {
 }
 
 function isHeader(fields: string[]): boolean {
-  return EXPECTED_HEADER.every(
-    (column, index) => fields[index]?.toLowerCase() === column,
+  const normalized = fields.map((f) => f.toLowerCase());
+  return EXPECTED_HEADERS.some((header) =>
+    header.every((column, index) => normalized[index] === column),
   );
 }
