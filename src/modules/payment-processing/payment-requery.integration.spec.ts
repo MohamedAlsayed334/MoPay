@@ -13,7 +13,7 @@ import { BillerCatalogModule } from '../biller-catalog/biller-catalog.module';
 import { BillerCatalogService } from '../biller-catalog/biller-catalog.service';
 import { BillerIntegrationModule } from '../biller-integration/biller-integration.module';
 import { BillerGatewayFactory } from '../biller-integration/biller-gateway.factory';
-import { PaymentAttempt } from '../biller-integration/payment-attempt.entity';
+import { AttemptType, PaymentAttempt } from '../biller-integration/payment-attempt.entity';
 import { FeesModule } from '../fees/fees.module';
 import { AuditModule } from '../platform/audit/audit.module';
 import { DatabaseModule } from '../platform/database/database.module';
@@ -178,7 +178,7 @@ describeIfInfra('Timeout to Unknown + DB-scheduled re-queries (integration, US-1
     expect(payment.requeryCount).toBe(1);
     expect(await walletService.getBalance(created.walletId)).toEqual({ available: '647.50', held: '0.00' });
 
-    const requeryAttempts = await attempts.find({ where: { paymentId: payment.id, attemptType: 'REQUERY' as any } });
+    const requeryAttempts = await attempts.find({ where: { paymentId: payment.id, attemptType: AttemptType.REQUERY } });
     expect(requeryAttempts).toHaveLength(1);
     expect(requeryAttempts[0].outcome).toBe('CONFIRMED');
   });
