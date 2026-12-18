@@ -10,18 +10,29 @@ Phase 2 delivered the working system: a NestJS modular monolith on PostgreSQL 17
 an asynchronous worker, three mock billers, eight hard-case tests, five design patterns,
 TDD evidence, CI/CD with a local deploy and rollback, and the documentation in `docs/`.
 
-Current verification on `main` (commit `8016eca`, GitHub Actions run `50310835393`,
-2026-12-18):
+Current verified baseline on `main` (commit `8016eca`, GitHub Actions run `50310835393`,
+2026-12-18) plus subsequent merges through `origin/main` commit `a075248`:
 
 | Check | Result |
 | --- | --- |
-| Jest suites | 36 passed / 36 total |
-| Jest tests | 186 passed / 186 total |
-| Domain line coverage | 87.19% (1212 / 1390), gate is 70% |
-| Statements / functions / branches | 86.57% / 93.44% / 67.11% |
+| Jest suites | 36 passed / 36 total (at `8016eca`) |
+| Jest tests | 186 passed / 186 total (at `8016eca`) |
+| Domain line coverage | 87.19% (1212 / 1390), gate is 70% (at `8016eca`) |
+| Statements / functions / branches | 86.57% / 93.44% / 67.11% (at `8016eca`) |
+| Database tables / migrations | 21 tables across 18 versioned TypeORM migrations (`a075248`) |
+| Public REST endpoints (OpenAPI 3.x) | 29 public endpoints (+1 `/internal/*` stripped), CI gate >= 20 (`a075248`) |
 | Lint and build | pass |
-| Stack smoke test and OpenAPI check | pass |
+| Stack smoke test and OpenAPI check | pass; `scripts/check-openapi.js` enforces OpenAPI 3.x, `/health`, no `/internal/*`, >= 20 endpoints (PR #80) |
+| Performance CI job (`NFR-1`/`NFR-2`) | dedicated `performance` job added in `.github/workflows/ci.yml` (`npm run test:perf`, PR #71) |
 | Deploy job on `main` | pass; deploy script self-test passes |
+
+**Merged on `main` after `8016eca` (through `a075248`):**
+
+- **PR #71** (`61412b0`): NFR-1 & NFR-2 performance/volume integration tests (`payment-processing.performance.integration.spec.ts`), isolated `performance` CI job, and fraud-check connection reuse fix.
+- **PR #78** (`9525433`): FR-27 completed-payment refund request and support approve/reject endpoints, plus migration `1765901400000-Refunds.ts`.
+- **PR #79** (`ee66c2a`): FR-17 agent payment commission credited on completion.
+- **PR #80** (`5c95787`): CI OpenAPI 20+ endpoint gate (`scripts/check-openapi.js`).
+- **PR #81** (`a075248`): 4-role operations console (`frontend/`) and demo seed script (`scripts/seed-demo.js`).
 
 ## 2. Architecture overview
 
@@ -72,12 +83,34 @@ double-entry and zero-sum, so a crash cannot leave a half-charged payment.
   ports. An ESLint import rule and an architecture test enforce the boundary. Only
   `biller-integration/electroco/**`, config and mocks changed for the ElectroCo v2 request
   (section 4).
-- **Migrations:** 17 versioned TypeORM migrations run automatically at app start. All tables,
-  indexes, triggers (including append-only audit protection) and default config are
-  reproducible from a clean database.
+- **Migrations & tables:** 18 versioned TypeORM migrations run automatically at app start,
+  creating **21 tables** (brief minimum: 10): `audit_logs`, `config_settings`, `users`,
+  `wallets`, `ledger_entries`, `payments`, `payment_events`, `fee_rules`, `billers`,
+  `biller_services`, `inquiries`, `payment_attempts`, `account_blocks`, `outbox_events`,
+  `notification_inbox`, `reconciliation_inbox`, `notifications`, `settlement_files`,
+  `reconciliation_payment_view`, `reconciliation_items` and `refunds`. Indexes, triggers
+  (including append-only audit protection) and default config are reproducible from a clean
+  database.
+- **API surface:** **29 public REST endpoints** documented in OpenAPI 3.x (brief minimum:
+  20), plus 1 internal endpoint (`POST /internal/payments/:reference/biller-result`)
+  stripped from the OpenAPI document and protected by a shared secret. CI enforces both
+  rules via `scripts/check-openapi.js`.
+- **Operations console:** a 4-role static demo console (`frontend/`, served at `/demo`) and
+  `scripts/seed-demo.js` (PR #81) cover Customer, Agent, Support and Admin flows.
 
 The one-page trade-off analysis (performance, availability, modifiability) is in
 [architecture-quality-analysis.md](architecture-quality-analysis.md).
+
+**Quality targets from the brief:**
+
+| Target | Evidence | Status |
+| --- | --- | --- |
+| Correctness | Duplicate-request and concurrent-wallet tests (HC1, HC4) plus NFR-1 volume test (`payment-processing.performance.integration.spec.ts`, PR #71): one charge per key, zero negative balances | Met |
+| Performance | Dedicated `performance (NFR-1/NFR-2)` CI job (`npm run test:perf`, PR #71) asserts 100 payments/s sustained for 60 s against mock billers with PayLink-side p95 < 300 ms and zero failures; raw p95/p99 printout is not yet copied into this repo | Test implemented in CI (log printout pending) |
+| Resilience | Outbox keeps payments working if Redis is down; each biller has its own adapter and 10 s timeout | Designed and tested |
+| Modifiability | ElectroCo v2 changed 9 files, all in integration, config, mocks and prompt log (section 4) | Met |
+| Auditability | Audit entry written in the same transaction as each money movement; `audit_logs` table is append-only | Met |
+| Testability | 87.19% domain line coverage (at `8016eca`), gated at 70% in CI | Met |
 
 ## 3. Design patterns
 
@@ -178,10 +211,16 @@ fix commit. The full commit sequences and example `git log` output are in
 2. build the app image, pulling base images from ECR mirrors with retry
    (`docker-compose.ci.yml`; this avoids Docker Hub rate limits on shared runners);
 3. `docker compose up -d --build --wait` for the full stack;
-4. poll `/health` and check the OpenAPI document (`/api-json` includes `/health`);
+4. poll `/health` and run `curl -sf http://localhost:3000/api-json | node scripts/check-openapi.js`
+   (checks OpenAPI 3.x, `/health`, zero `/internal/*` exposure and >= 20 operations; PR #80);
 5. `docker compose config -q` and `npm run test:cov` (fails below 70% domain line
    coverage), then upload `coverage/` as `coverage-report`;
 6. collect compose logs on failure and always tear the stack down.
+
+A separate **`performance (NFR-1/NFR-2)` job** (PR #71) boots a fresh compose stack with
+`RUN_PERF_TESTS=1` and runs `npm run test:perf` (`payment-processing.performance.integration.spec.ts`)
+so the 60 s / 100 rps load run and 1,000-request concurrency run cannot interfere with the
+shared coverage database.
 
 **Deploy job** runs on pushes to `main` only, after `build` succeeds:
 
@@ -221,11 +260,14 @@ the demo page, the CLI and the one-time catalog setup for the full payment demo.
 The full diary is in [prompt-log.md](prompt-log.md). One row is added for every interaction
 that changed a deliverable.
 
-**Numbers at the time of this report.** 90 rows in total: 18 from Phase 1 and 72 from Phase
-2 (from 2026-12-16). The "tool and model" column covers five tool routes: OpenCode (43
-rows), Freebuff (42 rows; this report's row is included), 9router (4), Claude (3) and
-Antigravity (1); a few rows name two tools, so tool mentions total 93. The verdict column
-records a fix or correction in 18 rows.
+**Numbers on `origin/main` (`a075248`, after removing the duplicate `T26` row).** **100
+unique dated rows**: **17** from Phase 1 (November 2026) and **83** from Phase 2 (from
+2026-12-16, when the team concentrated the Phase 2 implementation sprints ahead of the 18
+December deadline). Five tool routes appear in the "tool and model" column: OpenCode (49
+rows), Freebuff (46), 9router (4), Claude (3) and Antigravity (2); a few rows name two
+tools. The verdict column has 19 rows starting with `Fixed` and 4 starting with `Accepted
+with fix`. (This report-update interaction adds 1 more row at the bottom of
+`docs/prompt-log.md`.)
 
 **Where AI helped.**
 
@@ -271,14 +313,19 @@ records a fix or correction in 18 rows.
 
 ## 8. Limitations and follow-ups
 
-- **Demo video:** not produced for this documentation change; the README demo client and
-  deploy runbook provide the repeatable flow (pay through the ElectroCo mock, force a
-  refusal through the AquaCo mock controls to see `Failed -> Refunded`, and run the deploy
-  job on `main`).
+- **Demo video (8 minutes):** not stored in this repository. Record a screen capture
+  covering: (1) paying a bill through the ElectroCo mock via `/demo` or
+  `scripts/paylink-cli.js`, (2) forcing a refusal through the AquaCo mock controls to watch
+  `Failed -> Refunded`, and (3) showing the CI pipeline deploying on `main`.
+- **Performance output printout:** the NFR-1/NFR-2 load test IS implemented and wired in CI
+  (`npm run test:perf`, PR #71), asserting 100 payments/s for 60 s with PayLink-side
+  p95 < 300 ms and zero failures; the raw printed p95/p99 lines from the latest CI job log
+  should be attached or cited when submitting the PDF.
 - **Coverage:** `biller-catalog.service.ts` line coverage is 56%; branch coverage is 67.11%
   overall. The 70% line gate passes.
 - **Infrastructure:** one Postgres instance is a single point of failure; module table
   ownership is enforced by lint and tests, not separate database roles. Leader election for
   pollers is also a follow-up at larger scale.
-- **Prompt log:** the verdict column contains free text, so counts in section 7 are based on
-  row inspection rather than a strict schema.
+- **Prompt log:** one row (`T02`) contains an unescaped pipe character; the verdict column
+  contains free text, so counts in section 7 are based on row inspection rather than a
+  strict schema.
