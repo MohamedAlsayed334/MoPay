@@ -12,6 +12,7 @@ import { SETTLEMENT_PORT } from './settlement.port';
   providers: [
     BillerIntegrationService,
     PaymentAttemptService,
+    { provide: SETTLEMENT_PORT, useExisting: BillerIntegrationService },
     {
       provide: BillerGatewayFactory,
       inject: [ConfigService],
@@ -44,7 +45,7 @@ import { SETTLEMENT_PORT } from './settlement.port';
     BillerIntegrationService,
     BillerGatewayFactory,
     PaymentAttemptService,
-    { provide: SETTLEMENT_PORT, useExisting: BillerIntegrationService },
+    SETTLEMENT_PORT,
   ],
 })
 export class BillerIntegrationModule {}
