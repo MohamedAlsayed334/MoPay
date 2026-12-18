@@ -263,6 +263,17 @@ export class AccountsWalletService {
     return wallet;
   }
 
+  /** Payer role/verification for fraud limits (Users are owned here, ADR-0003). */
+  async getPayerProfile(
+    userId: string,
+  ): Promise<{ role: UserRole; verificationLevel: VerificationLevel }> {
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    return { role: user.role, verificationLevel: user.verificationLevel };
+  }
+
   /** Seeded system wallet id (FEE_INCOME, BILLER_CLEARING, CARD_CLEARING). */
   async getSystemWalletId(systemCode: string): Promise<string> {
     const wallet = await this.wallets.findOne({ where: { systemCode } });
