@@ -182,20 +182,23 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
     return { token, userId, walletId };
   }
 
-  it('NFR-2: given mock billers, 100 payments/s for 60s over 1,200 accounts keeps PayLink-side p95 under 300ms (biller delay excluded)', async () => {
-    const accountCount = 1200;
+  it('NFR-2: given mock billers, 100 payments/s for 60s with limit overrides keeps PayLink-side p95 under 300ms (biller delay excluded)', async () => {
+    // NFR-2 allows either 1,200 accounts or limit overrides. We use overrides
+    // (set in beforeEach), so a smaller pool keeps setup time out of the load run.
+    const accountCount = 100;
     const durationSeconds = 60;
     const ratePerSecond = 100;
     const totalRequests = durationSeconds * ratePerSecond;
 
     const users: Array<{ token: string; userId: string }> = [];
-    // Create 1,200 accounts (setup). Direct service calls avoid bcrypt/HTTP overhead.
+    const setupStartedAt = Date.now();
     for (let i = 0; i < accountCount; i += 100) {
       const batch = Array.from({ length: Math.min(100, accountCount - i) }, (_, j) => createUser(i + j, '2015'));
       const registered = await Promise.all(batch);
       for (const u of registered) users.push({ token: u.token, userId: u.userId });
     }
     expect(users).toHaveLength(accountCount);
+    console.log(`[NFR-2] setup=${((Date.now() - setupStartedAt) / 1000).toFixed(1)}s accounts=${accountCount}`);
 
     const server = app.getHttpServer();
     const latenciesMs: number[] = [];
@@ -207,6 +210,12 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
     // behind the DB pool and measures client-side wait time, not the 100 rps
     // target; a steady schedule keeps concurrency near the real load.
     const requests: Promise<void>[] = [];
+    let sent = 0;
+    const progress = setInterval(() => {
+      console.log(
+        `[NFR-2] progress elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s sent=${sent}/${totalRequests} latencies=${latenciesMs.length} failures=${failures}`,
+      );
+    }, 10000);
     for (let i = 0; i < totalRequests; i++) {
       const user = users[i % users.length];
       const body = {
@@ -219,6 +228,7 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
       requests.push(
         new Promise<void>((resolve) => {
           setTimeout(() => {
+            sent += 1;
             const t0 = process.hrtime.bigint();
             // Direct-pay path (no inquiry/biller call): measures PayLink-side
             // latency only. Mock billers are up but add no delay.
@@ -242,6 +252,7 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
     }
 
     await Promise.all(requests);
+    clearInterval(progress);
 
     const elapsedSeconds = (Date.now() - startedAt) / 1000;
     const p95 = percentile(latenciesMs, 95);
@@ -261,6 +272,7 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
   }, 600000);
 
   it('NFR-1: 1,000 concurrent/duplicate requests across 50 wallets produce zero double charges and zero negative balances', async () => {
+    const startedAt = Date.now();
     const walletCount = 50;
     const distinctPerWallet = 10; // 500 distinct payments
     const amount = '10.00';
@@ -292,6 +304,7 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
       }
     }
     expect(created).toHaveLength(500);
+    console.log(`[NFR-1] setup=${((Date.now() - startedAt) / 1000).toFixed(1)}s payments=${created.length}`);
 
     // 1,000 concurrent/duplicate hold requests across the 50 wallets:
     // each distinct payment is targeted twice (duplicate/concurrent attempt).
@@ -308,6 +321,7 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
       [holdRequests[i], holdRequests[j]] = [holdRequests[j], holdRequests[i]];
     }
 
+    const holdStartedAt = Date.now();
     const outcomes = await mapWithConcurrency(holdRequests, 100, async (paymentId) => {
       try {
         const result = await paymentService.holdForPayment(paymentId);
@@ -316,6 +330,7 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
         return { ok: false as const, error: (err as Error).message };
       }
     });
+    console.log(`[NFR-1] holds=${((Date.now() - holdStartedAt) / 1000).toFixed(1)}s requests=${outcomes.length}`);
 
     // Every attempt either held, was rejected for insufficient funds, or was a duplicate-hold
     // attempt on an already-held payment. No unexpected errors.
