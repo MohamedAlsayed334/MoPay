@@ -25,6 +25,7 @@ import {
   AttemptType,
 } from '../biller-integration/payment-attempt.entity';
 import { PaymentAttemptService } from '../biller-integration/payment-attempt.service';
+import { FraudService } from '../fraud/fraud.service';
 import { AUDIT_PORT, AuditPort } from '../platform/audit/audit.port';
 import {
   assertNonNegativeMoney,
@@ -35,6 +36,7 @@ import {
 import { UUID_PATTERN } from '../platform/validation/uuid';
 import { Payment, PaymentState } from './payment.entity';
 import { PaymentEvent } from './payment-event.entity';
+import { PaymentFraudHistoryAdapter } from './payment-fraud-history.adapter';
 import { Inquiry } from './inquiry.entity';
 import {
   OUTBOX_EVENT_TYPE_BY_STATE,
@@ -182,6 +184,8 @@ export class PaymentProcessingService {
     private readonly billerCatalog: BillerCatalogService,
     private readonly gateways: BillerGatewayFactory,
     private readonly paymentAttempts: PaymentAttemptService,
+    private readonly fraud: FraudService,
+    private readonly fraudHistory: PaymentFraudHistoryAdapter,
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
   ) {}
@@ -242,8 +246,9 @@ export class PaymentProcessingService {
 
     const wallet = await this.wallets.getWalletByOwner(requesterUserId);
 
+    let created: Payment;
     try {
-      const created = await this.dataSource.transaction((manager) =>
+      created = await this.dataSource.transaction((manager) =>
         this.insertInitiatedPayment(manager, {
           requesterUserId,
           payerWalletId: wallet.id,
@@ -257,12 +262,16 @@ export class PaymentProcessingService {
           auditReason: 'pay request accepted',
         }),
       );
-      return this.toPaymentStatusView(created);
     } catch (err) {
       // The UNIQUE(initiated_by_user_id, idempotency_key) constraint lost
       // a race with an identical/key-sharing request; replay its result.
       return this.replayAfterIdempotencyRace(err, requesterUserId, key, requestHash);
     }
+    const rejected = await this.rejectOnFraud(created.id, requesterUserId);
+    if (rejected) {
+      return rejected;
+    }
+    return this.toPaymentStatusView(created);
   }
 
   /**
@@ -370,6 +379,13 @@ export class PaymentProcessingService {
       return this.replayAfterIdempotencyRace(err, requesterUserId, key, requestHash);
     }
 
+    // T11/US-18/US-19/US-21: fraud checks run after the payment exists
+    // (so the attempt counts) and before money is held.
+    const rejected = await this.rejectOnFraud(created.id, requesterUserId);
+    if (rejected) {
+      return rejected;
+    }
+
     const held = await this.holdForPayment(created.id);
     if (held.state !== PaymentState.FundsHeld) {
       return this.toPaymentStatusView(held);
@@ -449,6 +465,45 @@ export class PaymentProcessingService {
       actorUserId: requesterUserId,
     });
     return this.toPaymentStatusView(applied.payment);
+  }
+
+  /**
+   * T11: runs the fraud chain for a just-created Initiated payment on any
+   * pay path. A rejection and any velocity AUTO block commit in the same
+   * transaction as Initiated -> Rejected. Returns the rejected view, or
+   * null when the payment may continue.
+   */
+  private async rejectOnFraud(
+    paymentId: string,
+    requesterUserId: string,
+  ): Promise<PaymentStatusView | null> {
+    const profile = await this.wallets.getPayerProfile(requesterUserId);
+    const decision = await this.dataSource.transaction(async (manager) => {
+      const locked = await this.lockPaymentById(manager, paymentId);
+      const outcome = await this.fraud.evaluatePayment(
+        {
+          userId: requesterUserId,
+          role: profile.role,
+          verificationLevel: profile.verificationLevel,
+          amount: locked.amount,
+          paymentId: locked.id,
+        },
+        this.fraudHistory,
+        manager,
+      );
+      if (!outcome.allowed) {
+        await this.applyTransition(manager, locked, PaymentState.Rejected, {
+          reason: outcome.reason,
+          actorUserId: requesterUserId,
+        });
+      }
+      return outcome;
+    });
+    if (decision.allowed) {
+      return null;
+    }
+    const rejected = await this.payments.findOneByOrFail({ id: paymentId });
+    return this.toPaymentStatusView(rejected);
   }
 
   /**
@@ -630,11 +685,11 @@ export class PaymentProcessingService {
 
   /**
    * The single idempotent entry point for biller results (phase2-spec §2):
-   * locks the payment row; CONFIRMED -> Completed and REFUSED -> Failed from
-   * SentToBiller or Unknown, TIMEOUT -> Unknown from SentToBiller.
-   * Duplicates, terminal states and already-applied outcomes are no-ops
-   * returning { applied: false, payment } with no new PaymentEvent.
-   * Unknown reference -> NotFound.
+   * locks the payment row; CONFIRMED -> Completed, REFUSED -> Failed (then
+   * hold release -> Refunded when a hold exists), TIMEOUT -> Unknown from
+   * SentToBiller or Unknown. Duplicates, terminal states and already-applied
+   * outcomes are no-ops returning { applied: false, payment } with no new
+   * PaymentEvent. Unknown reference -> NotFound.
    */
   async applyBillerResult(
     params: ApplyBillerResultParams,
@@ -670,7 +725,46 @@ export class PaymentProcessingService {
       reason: params.reason,
       actorUserId: params.actorUserId,
     });
+    if (params.outcome === 'REFUSED' && target === PaymentState.Failed) {
+      const finalPayment = await this.refundRefusedPayment(
+        manager,
+        updated,
+        params,
+      );
+      return { applied: true, payment: finalPayment };
+    }
     return { applied: true, payment: updated };
+  }
+
+  /** US-32/HC3: release the held total and move Failed -> Refunded atomically. */
+  private async refundRefusedPayment(
+    manager: EntityManager,
+    payment: Payment,
+    params: ApplyBillerResultParams,
+  ): Promise<Payment> {
+    const released = await this.wallets.release({
+      walletId: payment.payerWalletId,
+      amount: payment.total,
+      paymentId: payment.id,
+      transactionId: randomUUID(),
+      actorUserId: params.actorUserId ?? payment.initiatedByUserId,
+      reason: `release hold after biller refusal: ${params.reason ?? 'biller refused'}`,
+      entityManager: manager,
+    });
+    if (!released) {
+      this.logger.warn(
+        `Refused payment ${payment.reference} has no hold to release; marking Refunded without wallet movement`,
+      );
+    }
+
+    return this.applyTransition(manager, payment, PaymentState.Refunded, {
+      reason:
+        params.reason ??
+        (released
+          ? 'biller refused; hold released'
+          : 'biller refused; no hold to release'),
+      actorUserId: params.actorUserId,
+    });
   }
 
   /**

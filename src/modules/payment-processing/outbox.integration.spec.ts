@@ -101,17 +101,11 @@ describeIfInfra('Outbox event writes on payment transitions (integration, T16)',
       outcome: 'TIMEOUT',
       reason: '10s biller timeout',
     });
-    // Failed -> PaymentFailed
+    // Failed -> PaymentFailed, then refusal auto-refunds -> PaymentRefunded
     await payments.applyBillerResult({
       reference: payment.reference,
       outcome: 'REFUSED',
       reason: 'biller refused after timeout',
-    });
-    // Refunded -> PaymentRefunded
-    await payments.transition(payment.id, {
-      to: PaymentState.Refunded,
-      reason: 'hold released to wallet',
-      actorUserId: userId,
     });
 
     // Separate payment completes -> PaymentCompleted

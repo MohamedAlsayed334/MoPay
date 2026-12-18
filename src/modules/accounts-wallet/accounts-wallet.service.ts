@@ -51,8 +51,11 @@ export interface ReleaseParams extends MoneyMovementParams {
   walletId: string;
   amount: string;
   paymentId: string;
-  holdTransactionId: string;
+  /** When omitted, the payment's HOLD transaction is located in the ledger. */
+  holdTransactionId?: string;
   transactionId: string;
+  /** Join the caller's transaction instead of opening a new one. */
+  entityManager?: EntityManager;
 }
 
 export interface SettleParams extends MoneyMovementParams {
@@ -281,6 +284,17 @@ export class AccountsWalletService {
       throw new NotFoundException('Wallet not found');
     }
     return wallet;
+  }
+
+  /** Payer role/verification for fraud limits (Users are owned here, ADR-0003). */
+  async getPayerProfile(
+    userId: string,
+  ): Promise<{ role: UserRole; verificationLevel: VerificationLevel }> {
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    return { role: user.role, verificationLevel: user.verificationLevel };
   }
 
   /** Seeded system wallet id (FEE_INCOME, BILLER_CLEARING, CARD_CLEARING). */
@@ -553,55 +567,85 @@ export class AccountsWalletService {
     });
   }
 
-  async release(params: ReleaseParams): Promise<void> {
+  /** Returns true when a hold was released; false when the payment has no hold. */
+  async release(params: ReleaseParams): Promise<boolean> {
+    if (params.entityManager) {
+      return this.applyRelease(params.entityManager, params);
+    }
+    return this.dataSource.transaction((manager) =>
+      this.applyRelease(manager, params),
+    );
+  }
+
+  private async applyRelease(
+    manager: EntityManager,
+    params: ReleaseParams,
+  ): Promise<boolean> {
     const amount = assertPositiveMoney(params.amount);
 
-    await this.dataSource.transaction(async (manager) => {
-      await this.lockWalletRow(manager, params.walletId);
-      await this.assertNoDuplicateOperation(manager, params.paymentId, LedgerEntryType.RELEASE);
-      const holdAmount = await this.getPaymentHoldAmountInTx(
-        manager,
-        params.paymentId,
-        params.holdTransactionId,
-      );
-      if (holdAmount === null || compareMoney(holdAmount, amount) !== 0) {
-        throw new BadRequestException('No matching hold for this payment');
-      }
+    await this.assertNoDuplicateOperation(manager, params.paymentId, LedgerEntryType.RELEASE);
+    const holdTransactionId =
+      params.holdTransactionId ??
+      (await this.findPaymentHoldTransactionIdInTx(manager, params.paymentId));
+    if (!holdTransactionId) return false;
 
-      const held = await this.getHeldBalanceInTx(manager, params.walletId);
-      if (compareMoney(held, amount) < 0) {
-        throw new BadRequestException('Insufficient held funds');
-      }
+    await this.lockWalletRow(manager, params.walletId);
+    const holdAmount = await this.getPaymentHoldAmountInTx(
+      manager,
+      params.paymentId,
+      holdTransactionId,
+    );
+    if (holdAmount === null || compareMoney(holdAmount, amount) !== 0) {
+      throw new BadRequestException('No matching hold for this payment');
+    }
 
-      await this.insertEntries(manager, [
-        {
-          transactionId: params.transactionId,
-          walletId: params.walletId,
-          bucket: LedgerBucket.HELD,
-          amount: negateMoney(amount),
-          type: LedgerEntryType.RELEASE,
-          paymentId: params.paymentId,
-          refundId: null,
-        },
-        {
-          transactionId: params.transactionId,
-          walletId: params.walletId,
-          bucket: LedgerBucket.AVAILABLE,
-          amount: amount,
-          type: LedgerEntryType.RELEASE,
-          paymentId: params.paymentId,
-          refundId: null,
-        },
-      ]);
-      await this.audit.record(manager, {
-        actorUserId: params.actorUserId ?? null,
-        action: 'WALLET_RELEASE',
-        entityType: 'LedgerEntry',
-        entityId: params.transactionId,
-        reason: params.reason ?? 'release failed-payment hold',
-        details: { walletId: params.walletId, amount, paymentId: params.paymentId },
-      });
+    const held = await this.getHeldBalanceInTx(manager, params.walletId);
+    if (compareMoney(held, amount) < 0) {
+      throw new BadRequestException('Insufficient held funds');
+    }
+
+    await this.insertEntries(manager, [
+      {
+        transactionId: params.transactionId,
+        walletId: params.walletId,
+        bucket: LedgerBucket.HELD,
+        amount: negateMoney(amount),
+        type: LedgerEntryType.RELEASE,
+        paymentId: params.paymentId,
+        refundId: null,
+      },
+      {
+        transactionId: params.transactionId,
+        walletId: params.walletId,
+        bucket: LedgerBucket.AVAILABLE,
+        amount: amount,
+        type: LedgerEntryType.RELEASE,
+        paymentId: params.paymentId,
+        refundId: null,
+      },
+    ]);
+    await this.audit.record(manager, {
+      actorUserId: params.actorUserId ?? null,
+      action: 'WALLET_RELEASE',
+      entityType: 'LedgerEntry',
+      entityId: params.transactionId,
+      reason: params.reason ?? 'release failed-payment hold',
+      details: { walletId: params.walletId, amount, paymentId: params.paymentId },
     });
+    return true;
+  }
+
+  private async findPaymentHoldTransactionIdInTx(
+    manager: EntityManager,
+    paymentId: string,
+  ): Promise<string | null> {
+    const rows = await manager.query(
+      `SELECT transaction_id FROM ledger_entries
+       WHERE payment_id = $1 AND type = $2 AND bucket = $3
+       ORDER BY created_at ASC LIMIT 1`,
+      [paymentId, LedgerEntryType.HOLD, LedgerBucket.HELD],
+    );
+    return rows?.[0]?.transaction_id ?? null;
   }
 
   async settle(params: SettleParams): Promise<void> {

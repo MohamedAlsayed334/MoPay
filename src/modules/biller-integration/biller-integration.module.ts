@@ -23,6 +23,11 @@ import { PaymentAttemptService } from './payment-attempt.service';
           ),
           electrocoApiVersion:
             config.get<string>('ELECTROCO_API_VERSION') ?? 'v1',
+          aquacoBaseUrl:
+            config.get<string>('AQUACO_BASE_URL') ?? 'http://localhost:4000',
+          aquacoTimeoutMs: Number(
+            config.get<string>('AQUACO_TIMEOUT_MS') ?? 10000,
+          ),
         }),
     },
   ],
