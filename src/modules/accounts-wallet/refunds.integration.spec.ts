@@ -345,7 +345,10 @@ describeIfInfra('Refund completed payment (integration, T28/US-27/D-9)', () => {
     const support = await supportToken();
 
     // Spend 0.80 of the agent's 1.50 available so 0.70 < 1.00 reversal.
-    const otherWallet = randomUUID();
+    const sink = await wallets.registerCustomer({
+      phone: `+2013${randomUUID().slice(0, 8)}`,
+      passwordHash: hashPassword('refund-password'),
+    });
     const spendTx = randomUUID();
     await dataSource.query(
       `INSERT INTO "ledger_entries"
@@ -353,7 +356,7 @@ describeIfInfra('Refund completed payment (integration, T28/US-27/D-9)', () => {
        VALUES
         ($1, $2, 'AVAILABLE', -0.80, 'TOPUP', NULL, NULL),
         ($1, $3, 'AVAILABLE', 0.80, 'TOPUP', NULL, NULL)`,
-      [spendTx, agent.agentWalletId, otherWallet],
+      [spendTx, agent.agentWalletId, sink.walletId],
     );
 
     const requested = await request(app.getHttpServer())
