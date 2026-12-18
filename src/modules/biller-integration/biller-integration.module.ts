@@ -28,6 +28,14 @@ import { PaymentAttemptService } from './payment-attempt.service';
           aquacoTimeoutMs: Number(
             config.get<string>('AQUACO_TIMEOUT_MS') ?? 10000,
           ),
+          topupnetBaseUrl:
+            config.get<string>('TOPUPNET_BASE_URL') ?? 'http://localhost:4000',
+          topupnetTimeoutMs: Number(
+            config.get<string>('TOPUPNET_TIMEOUT_MS') ?? 10000,
+          ),
+          topupnetCallbackUrl:
+            config.get<string>('TOPUPNET_CALLBACK_URL') ??
+            'http://localhost:3000/callbacks/topupnet',
         }),
     },
   ],

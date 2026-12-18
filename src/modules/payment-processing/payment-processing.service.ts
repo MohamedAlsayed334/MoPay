@@ -50,6 +50,21 @@ export interface PaymentRequeryConfig {
   /** Delay in minutes before each re-query attempt (1-based by attempt index). */
   delaysMinutes: number[];
   maxAttempts: number;
+  /** D-11: minutes to wait for an async biller callback before Unknown. */
+  callbackTimeoutMinutes?: number;
+}
+
+export interface TopUpNetCallbackPayload {
+  reference?: unknown;
+  status?: unknown;
+  billerReference?: unknown;
+  reason?: unknown;
+}
+
+export interface TopUpNetCallbackResult {
+  applied: boolean;
+  reference: string;
+  state: PaymentState;
 }
 
 export type { BillerOutcome } from './payment-states';
@@ -463,9 +478,30 @@ export class PaymentProcessingService {
           ? AttemptOutcome.CONFIRMED
           : result.outcome === 'REFUSED'
             ? AttemptOutcome.REFUSED
-            : AttemptOutcome.TIMEOUT,
+            : result.outcome === 'ACCEPTED'
+              ? AttemptOutcome.ACCEPTED
+              : AttemptOutcome.TIMEOUT,
       durationMs: Date.now() - startedAt,
     });
+
+    if (result.outcome === 'ACCEPTED') {
+      // D-11: stay SentToBiller until the callback; if no callback arrives
+      // in the configured window, the poller moves the payment to Unknown.
+      const timeoutMinutes = this.requeryConfig.callbackTimeoutMinutes ?? 30;
+      await this.dataSource.transaction(async (manager) => {
+        const locked = await manager.findOne(Payment, {
+          where: { id: sent.id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!locked || locked.state !== PaymentState.SentToBiller) return;
+        locked.nextRequeryAt = new Date(
+          this.now().getTime() + timeoutMinutes * 60_000,
+        );
+        await manager.save(Payment, locked);
+      });
+      const latest = await this.payments.findOneByOrFail({ id: sent.id });
+      return this.toPaymentStatusView(latest);
+    }
 
     if (result.outcome === 'CONFIRMED') {
       const applied = await this.dataSource.transaction((manager) =>
@@ -586,10 +622,10 @@ export class PaymentProcessingService {
   async processDueRequeries(): Promise<{ processed: number }> {
     const now = this.now();
     const due = await this.payments.find({
-      where: {
-        state: PaymentState.Unknown,
-        nextRequeryAt: LessThanOrEqual(now),
-      },
+      where: [
+        { state: PaymentState.Unknown, nextRequeryAt: LessThanOrEqual(now) },
+        { state: PaymentState.SentToBiller, nextRequeryAt: LessThanOrEqual(now) },
+      ],
       order: { nextRequeryAt: 'ASC', createdAt: 'ASC' },
       take: 50,
     });
@@ -605,7 +641,8 @@ export class PaymentProcessingService {
         });
         if (
           !payment ||
-          payment.state !== PaymentState.Unknown ||
+          (payment.state !== PaymentState.Unknown &&
+            payment.state !== PaymentState.SentToBiller) ||
           !payment.nextRequeryAt ||
           payment.nextRequeryAt.getTime() > now.getTime()
         ) {
@@ -619,9 +656,36 @@ export class PaymentProcessingService {
           accountRef: payment.accountRef,
           billerServiceId: payment.billerServiceId,
           requeryCount: payment.requeryCount,
+          state: payment.state,
         };
       });
       if (!claimed) continue;
+
+      if (claimed.state === PaymentState.SentToBiller) {
+        // D-11: async biller accepted but no callback arrived in the window.
+        const did = await this.dataSource.transaction(async (manager) => {
+          const payment = await manager.findOne(Payment, {
+            where: { id: claimed.paymentId },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!payment || payment.state !== PaymentState.SentToBiller) {
+            return false;
+          }
+          const applied = await this.applyBillerResultWithManager(manager, {
+            reference: payment.reference,
+            outcome: 'TIMEOUT',
+            reason: 'no callback from biller before timeout',
+            actorUserId: null,
+          });
+          if (applied.applied && applied.payment.state === PaymentState.Unknown) {
+            this.scheduleNextRequery(applied.payment, now);
+            await manager.save(Payment, applied.payment);
+          }
+          return applied.applied;
+        });
+        if (did) processed += 1;
+        continue;
+      }
 
       // Phase 2 (no tx): call the biller over the network.
       const { biller } = await this.billerCatalog.getServiceAndBiller(
@@ -670,7 +734,10 @@ export class PaymentProcessingService {
 
         payment.requeryCount = claimed.requeryCount + 1;
 
-        if (result && result.outcome !== 'TIMEOUT') {
+        if (
+          result &&
+          (result.outcome === 'CONFIRMED' || result.outcome === 'REFUSED')
+        ) {
           const applied = await this.applyBillerResultWithManager(manager, {
             reference: payment.reference,
             outcome: result.outcome,
@@ -858,6 +925,110 @@ export class PaymentProcessingService {
     return this.dataSource.transaction((manager) =>
       this.applyBillerResultWithManager(manager, params),
     );
+  }
+
+  /**
+   * US-14/HC6: public TopUpNet callback entry point. Success -> CONFIRMED
+   * (Completed + settlement in one transaction), failed -> REFUSED (Failed +
+   * auto-refund). Duplicates are ignored and logged; an unknown reference
+   * is rejected with 404 and logged. Every known callback is recorded as a
+   * CALLBACK payment attempt.
+   */
+  async handleTopUpNetCallback(
+    payload: TopUpNetCallbackPayload,
+  ): Promise<TopUpNetCallbackResult> {
+    const reference = String(payload?.reference ?? '').trim();
+    const rawStatus = String(payload?.status ?? '').trim().toLowerCase();
+    if (!reference) {
+      throw new BadRequestException('reference is required');
+    }
+    if (rawStatus !== 'success' && rawStatus !== 'failed') {
+      throw new BadRequestException('status must be success or failed');
+    }
+
+    const payment = await this.payments.findOne({ where: { reference } });
+    if (!payment) {
+      this.logger.warn(
+        `TopUpNet callback rejected: unknown reference ${reference}`,
+      );
+      await this.dataSource.transaction((manager) =>
+        this.audit.record(manager, {
+          actorUserId: null,
+          action: 'TOPUPNET_CALLBACK_UNKNOWN_REFERENCE',
+          entityType: 'Payment',
+          entityId: reference,
+          reason: `TopUpNet callback rejected: unknown reference ${reference}`,
+          details: { ...payload, reference, status: rawStatus },
+        }),
+      );
+      throw new NotFoundException(
+        `Payment with reference ${reference} not found`,
+      );
+    }
+
+    const outcome: BillerOutcome =
+      rawStatus === 'success' ? 'CONFIRMED' : 'REFUSED';
+    const reason =
+      rawStatus === 'success'
+        ? 'TOPUPNET_CALLBACK_SUCCESS'
+        : typeof payload.reason === 'string' && payload.reason.trim()
+          ? payload.reason.trim()
+          : 'TOPUPNET_CALLBACK_FAILED';
+
+    const result = await this.dataSource.transaction(async (manager) => {
+      const applied = await this.applyBillerResultWithManager(manager, {
+        reference,
+        outcome,
+        reason,
+        actorUserId: null,
+      });
+
+      if (applied.applied) {
+        if (outcome === 'CONFIRMED' && applied.payment.state === PaymentState.Completed) {
+          await this.settleCompletedPayment(manager, applied.payment);
+        }
+        if (applied.payment.nextRequeryAt !== null) {
+          applied.payment.nextRequeryAt = null;
+          await manager.save(Payment, applied.payment);
+        }
+      } else {
+        this.logger.warn(
+          `TopUpNet duplicate callback ignored for payment ${reference} in state ${applied.payment.state}`,
+        );
+        await this.audit.record(manager, {
+          actorUserId: null,
+          action: 'TOPUPNET_CALLBACK_DUPLICATE',
+          entityType: 'Payment',
+          entityId: applied.payment.id,
+          reason: `duplicate TopUpNet callback ignored for payment ${reference}`,
+          details: {
+            ...payload,
+            reference,
+            status: rawStatus,
+            state: applied.payment.state,
+          },
+        });
+      }
+      return applied;
+    });
+
+    await this.paymentAttempts.record({
+      paymentId: result.payment.id,
+      attemptType: AttemptType.CALLBACK,
+      requestPayload: { ...payload },
+      responsePayload: {
+        applied: result.applied,
+        state: result.payment.state,
+        duplicate: !result.applied,
+      },
+      billerErrorCode: outcome === 'REFUSED' ? reason : null,
+      outcome:
+        outcome === 'CONFIRMED'
+          ? AttemptOutcome.CONFIRMED
+          : AttemptOutcome.REFUSED,
+    });
+
+    return { applied: result.applied, reference, state: result.payment.state };
   }
 
   private async applyBillerResultWithManager(

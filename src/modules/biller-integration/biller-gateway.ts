@@ -41,7 +41,9 @@ export interface BillerPayRequest {
 export type BillerPayOutcome =
   | { outcome: 'CONFIRMED'; billerReference: string }
   | { outcome: 'REFUSED'; reason: string }
-  | { outcome: 'TIMEOUT' };
+  | { outcome: 'TIMEOUT' }
+  /** Async biller accepted the request; final outcome arrives by callback. */
+  | { outcome: 'ACCEPTED'; billerReference: string };
 
 export interface BillerRequeryRequest {
   reference: string;

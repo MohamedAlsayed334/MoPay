@@ -10,7 +10,7 @@ describe('TopUpNet async REST adapter + factory (issue #25, US-14)', () => {
   let baseUrl: string;
 
   beforeAll(async () => {
-    mock = await startMockBillers();
+    mock = await startMockBillers({ topupnetCallbackDelayMs: 5000 });
     baseUrl = mock.baseUrl;
   });
 

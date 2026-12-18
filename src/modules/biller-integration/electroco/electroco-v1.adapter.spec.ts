@@ -103,7 +103,7 @@ describe('ElectroCo v1 adapter + factory (issue #20, US-8/US-9)', () => {
         electrocoTimeoutMs: 1000,
         aquacoTimeoutMs: 1000,
         electrocoApiVersion: 'v1',
-      }).forBiller('TOPUPNET'),
+      }).forBiller('NETCO'),
     ).toThrow(/unsupported biller/i);
 
     expect(() =>
