@@ -1,10 +1,10 @@
 ﻿import { randomUUID } from 'node:crypto';
+import { AddressInfo } from 'node:net';
 import { INestApplication } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import request from 'supertest';
 import { DataSource, Repository } from 'typeorm';
 import { AccountsWalletModule } from '../accounts-wallet/accounts-wallet.module';
 import { AccountsWalletService } from '../accounts-wallet/accounts-wallet.service';
@@ -74,6 +74,7 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
   let paymentService: PaymentProcessingService;
   let jwt: JwtService;
   let mockBillers: RunningMockBillers;
+  let baseUrl: string;
   let originalConfig: ConfigRow[] = [];
   const previousElectrocoBaseUrl = process.env.ELECTROCO_BASE_URL;
   const previousAquacoBaseUrl = process.env.AQUACO_BASE_URL;
@@ -97,7 +98,12 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
     }).compile();
 
     app = moduleFixture.createNestApplication();
-    await app.init();
+    // Listen explicitly. Supertest's implicit listen/close lifecycle for an
+    // app.init() server strands requests when the next one is scheduled after
+    // the server has gone idle and been closed between requests.
+    await app.listen(0);
+    const address = app.getHttpServer().address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${address.port}`;
     payments = app.get(getRepositoryToken(Payment));
     ledger = app.get(getRepositoryToken(LedgerEntry));
     dataSource = app.get(DataSource);
@@ -200,7 +206,6 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
     expect(users).toHaveLength(accountCount);
     console.log(`[NFR-2] setup=${((Date.now() - setupStartedAt) / 1000).toFixed(1)}s accounts=${accountCount}`);
 
-    const server = app.getHttpServer();
     const latenciesMs: number[] = [];
     let failures = 0;
     const startedAt = Date.now();
@@ -209,21 +214,24 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
     // Schedule one request every 10ms. Sending a burst of 100 at once queues
     // behind the DB pool and measures client-side wait time, not the 100 rps
     // target; a steady schedule keeps concurrency near the real load.
+    // Drive the real listening server with fetch: Supertest manages its own
+    // listen/close lifecycle and strands requests when the next one is
+    // scheduled after an idle gap.
     const requests: Promise<void>[] = [];
     let sent = 0;
     const progress = setInterval(() => {
       console.log(
-        `[NFR-2] progress elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s sent=${sent}/${totalRequests} latencies=${latenciesMs.length} failures=${failures}`,
+        `[NFR-2] progress elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s sent=${sent}/${totalRequests} completed=${latenciesMs.length} failures=${failures}`,
       );
     }, 10000);
     for (let i = 0; i < totalRequests; i++) {
       const user = users[i % users.length];
-      const body = {
+      const body = JSON.stringify({
         billerServiceId: randomUUID(),
         accountRef: `PERF-${i}`,
         amount: '10.00',
         fee: '1.00',
-      };
+      });
       const scheduledAt = startedAt + i * intervalMs;
       requests.push(
         new Promise<void>((resolve) => {
@@ -232,12 +240,17 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
             const t0 = process.hrtime.bigint();
             // Direct-pay path (no inquiry/biller call): measures PayLink-side
             // latency only. Mock billers are up but add no delay.
-            void request(server)
-              .post('/payments')
-              .set('Authorization', `Bearer ${user.token}`)
-              .set('Idempotency-Key', `perf-${i}`)
-              .send(body)
-              .then((res) => {
+            void fetch(`${baseUrl}/payments`, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                authorization: `Bearer ${user.token}`,
+                'idempotency-key': `perf-${i}`,
+              },
+              body,
+            })
+              .then(async (res) => {
+                await res.arrayBuffer();
                 latenciesMs.push(Number(process.hrtime.bigint() - t0) / 1_000_000);
                 if (res.status !== 201) failures += 1;
               })

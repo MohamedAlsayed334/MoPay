@@ -10,7 +10,7 @@
     "lint": "eslint \"{src,test}/**/*.ts\"",
     "test": "jest",
     "test:cov": "jest --coverage --watch=false --runInBand",
-    "test:perf": "jest --watch=false --runInBand --coverage=false --forceExit --testPathPattern=payment-processing.performance.integration"
+    "test:perf": "jest --watch=false --runInBand --coverage=false --testPathPattern=payment-processing.performance.integration"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",
