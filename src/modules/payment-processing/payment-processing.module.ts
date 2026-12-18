@@ -9,6 +9,7 @@ import { FraudModule } from '../fraud/fraud.module';
 import { AuditModule } from '../platform/audit/audit.module';
 import { RedisModule } from '../platform/redis/redis.module';
 import { Inquiry } from './inquiry.entity';
+import { InternalPaymentsController } from './internal-payments.controller';
 import { InquiryService } from './inquiries.service';
 import { InquiriesController } from './inquiries.controller';
 import { OutboxEvent } from './outbox-event.entity';
@@ -73,6 +74,7 @@ function readRequeryConfig(): {
     PaymentProcessingController,
     InquiriesController,
     TopUpNetCallbackController,
+    InternalPaymentsController,
   ],
   providers: [
     PaymentProcessingService,

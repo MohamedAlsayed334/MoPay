@@ -326,7 +326,7 @@ describe('ElectroCo v2 adapter (issue #29, HC8)', () => {
   describe('fetchSettlement() (v2, signed)', () => {
     it('fetches the signed v2 settlement CSV and returns normalised EGP rows', async () => {
       const csv = [
-        'reference,account_ref,amount,paid_at',
+        'reference,meter_number,amount,paid_at',
         'PAY-2001,METER-001,352.50,2026-12-18T10:00:00.000Z',
       ].join('\n');
       const { fetchImpl, calls } = capturingFetch(async () =>

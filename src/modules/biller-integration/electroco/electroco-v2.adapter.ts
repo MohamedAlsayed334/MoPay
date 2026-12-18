@@ -3,6 +3,8 @@ import {
   centsToMoney,
   moneyToCents,
 } from '../../platform/money/money';
+import { parseSettlementCsv } from '../settlement-csv';
+import { SettlementRecord } from '../settlement.port';
 import {
   BillerGateway,
   BillerInquiryRequest,
@@ -171,36 +173,15 @@ export class ElectroCoV2Adapter implements BillerGateway {
 
   /**
    * v2 settlement CSV (signed GET, empty-body canonical payload).
-   * Returns normalised rows (reference, accountRef, amount EGP string, paidAt).
-   * Confined to ElectroCo adapter; not part of the shared BillerGateway port.
+   * Returns normalised rows; parsing/amount normalisation is shared with v1.
    */
-  async fetchSettlement(date: string): Promise<
-    Array<{ reference: string; accountRef: string; amount: string; paidAt: string }>
-  > {
+  async fetchSettlement(date: string): Promise<SettlementRecord[]> {
     const url = `${this.baseUrl}/electroco/v2/settlement?date=${encodeURIComponent(date)}`;
     const response = await this.request(url, 'GET');
     if (!response.ok) {
       throw new BillerUnavailableError(`ElectroCo answered HTTP ${response.status}`);
     }
-    const csv = await response.text();
-    const lines = csv.trim().split(/\r?\n/).filter(Boolean);
-    if (lines.length === 0) return [];
-    const [header, ...rows] = lines;
-    const cols = header.split(',').map((c) => c.trim());
-    const idx = (name: string): number => cols.indexOf(name);
-    const refI = idx('reference');
-    const accountI = idx('account_ref') >= 0 ? idx('account_ref') : idx('meter_number');
-    const amountI = idx('amount');
-    const paidAtI = idx('paid_at');
-    return rows.map((row) => {
-      const parts = row.split(',');
-      return {
-        reference: parts[refI] ?? '',
-        accountRef: parts[accountI] ?? '',
-        amount: parts[amountI] ?? '',
-        paidAt: parts[paidAtI] ?? '',
-      };
-    });
+    return parseSettlementCsv(await response.text());
   }
 
   private sign(payload: string): string {

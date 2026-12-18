@@ -83,11 +83,24 @@ async function respondToFailureControl(res, control, meter, refuseApplies) {
 export function createElectroCoMock() {
   const payments = [];
   const v2Payments = [];
+  const injectedSettlementLines = [];
 
   return {
     reset() {
       payments.length = 0;
       v2Payments.length = 0;
+      injectedSettlementLines.length = 0;
+    },
+
+    injectSettlementLines(lines) {
+      for (const line of lines ?? []) {
+        injectedSettlementLines.push({
+          reference: String(line.reference ?? ''),
+          meterNumber: String(line.meterNumber ?? line.accountRef ?? ''),
+          amount: String(line.amount ?? ''),
+          paidAt: String(line.paidAt ?? new Date().toISOString()),
+        });
+      }
     },
 
     async handle(req, res, url) {
@@ -251,17 +264,33 @@ export function createElectroCoMock() {
       const handleSettlement = (kind) => {
         if (!hasValidSignature(req, '')) return rejectInvalidSignature(res);
         const date = url.searchParams.get('date') ?? '';
-        const rows = kind === 'v2' ? v2Payments : payments;
+        const rows =
+          kind === 'v2'
+            ? [
+                ...v2Payments.map((p) => ({
+                  reference: p.reference,
+                  accountRef: p.accountRef,
+                  amount: (p.amountPiasters / 100).toFixed(2),
+                  paidAt: p.paidAt,
+                })),
+                ...injectedSettlementLines.map((p) => ({
+                  reference: p.reference,
+                  accountRef: p.meterNumber,
+                  amount: p.amount,
+                  paidAt: p.paidAt,
+                })),
+              ]
+            : [...payments, ...injectedSettlementLines].map((p) => ({
+                reference: p.reference,
+                accountRef: p.meterNumber,
+                amount: p.amount,
+                paidAt: p.paidAt,
+              }));
         const lines = [
-          'reference,account_ref,amount,paid_at',
+          'reference,meter_number,amount,paid_at',
           ...rows
             .filter((p) => !date || p.paidAt.startsWith(date))
-            .map((p) => {
-              const ref = p.reference;
-              const account = kind === 'v2' ? p.accountRef : p.meterNumber;
-              const amount = kind === 'v2' ? (p.amountPiasters / 100).toFixed(2) : p.amount;
-              return `${ref},${account},${amount},${p.paidAt}`;
-            }),
+            .map((p) => `${p.reference},${p.accountRef},${p.amount},${p.paidAt}`),
         ];
         const csv = `${lines.join('\n')}\n`;
         res.writeHead(200, {
@@ -281,7 +310,7 @@ export function createElectroCoMock() {
         const date = url.searchParams.get('date') ?? '';
         const lines = [
           'reference,meter_number,amount,paid_at',
-          ...payments
+          ...[...payments, ...injectedSettlementLines]
             .filter((p) => !date || p.paidAt.startsWith(date))
             .map((p) => `${p.reference},${p.meterNumber},${p.amount},${p.paidAt}`),
         ];

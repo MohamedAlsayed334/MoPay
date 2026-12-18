@@ -22,6 +22,8 @@ services:
       PAYMENT_REQUERY_POLL_MS: ${PAYMENT_REQUERY_POLL_MS:-60000}
       PAYMENT_REQUERY_DELAYS_MINUTES: ${PAYMENT_REQUERY_DELAYS_MINUTES:-1,5,15}
       PAYMENT_REQUERY_MAX_ATTEMPTS: ${PAYMENT_REQUERY_MAX_ATTEMPTS:-3}
+      # Internal command secret is not published here; set it in untracked .env.
+      INTERNAL_COMMAND_SECRET: ${INTERNAL_COMMAND_SECRET:-}
     depends_on:
       db:
         condition: service_healthy
@@ -55,6 +57,8 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-mopay}:${POSTGRES_PASSWORD:-change_me_dev_only}@db:5432/${POSTGRES_DB:-mopay}
       REDIS_URL: redis://redis:6379
+      INTERNAL_COMMAND_BASE_URL: ${INTERNAL_COMMAND_BASE_URL:-http://app:3000}
+      INTERNAL_COMMAND_SECRET: ${INTERNAL_COMMAND_SECRET:-}
     depends_on:
       db:
         condition: service_healthy
