@@ -1,7 +1,7 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class OutboxAndWorkerInboxes1765901000000 implements MigrationInterface {
-  name = 'OutboxAndWorkerInboxes1765901000000';
+export class OutboxAndWorkerInboxes1765901100000 implements MigrationInterface {
+  name = 'OutboxAndWorkerInboxes1765901100000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     // Payment Processing owns outbox_events (ADR-0003). Written inside the

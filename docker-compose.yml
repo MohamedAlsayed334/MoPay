@@ -8,11 +8,33 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-mopay}:${POSTGRES_PASSWORD:-change_me_dev_only}@db:5432/${POSTGRES_DB:-mopay}
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:-change_me_dev_only_jwt_secret}
+      ELECTROCO_BASE_URL: ${ELECTROCO_BASE_URL:-http://mocks:4000}
+      ELECTROCO_API_VERSION: ${ELECTROCO_API_VERSION:-v1}
+      ELECTROCO_TIMEOUT_MS: ${ELECTROCO_TIMEOUT_MS:-10000}
+      INQUIRY_TTL_SECONDS: ${INQUIRY_TTL_SECONDS:-600}
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
+      mocks:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mocks:
+    build:
+      context: ./mocks
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24-alpine}
+    environment:
+      PORT: 4000
+    ports:
+      - "${MOCKS_PORT:-4000}:4000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     restart: unless-stopped
 
   worker:
