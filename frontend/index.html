@@ -3,286 +3,571 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PayLink demo client</title>
-<style>
-  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 44rem; padding: 0 1rem; color: #111; }
-  h1 { font-size: 1.4rem; }
-  section { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
-  h2 { font-size: 1.05rem; margin-top: 0; }
-  label { display: block; margin: 0.5rem 0 0.2rem; font-size: 0.9rem; }
-  input, select { width: 100%; box-sizing: border-box; padding: 0.4rem; }
-  button { margin: 0.6rem 0.4rem 0 0; padding: 0.45rem 0.9rem; cursor: pointer; }
-  button:disabled { cursor: not-allowed; opacity: 0.5; }
-  pre { background: #f6f6f6; border: 1px solid #ddd; border-radius: 6px; padding: 0.75rem; overflow-x: auto; min-height: 3rem; }
-  .error { color: #b00020; }
-  .row { display: flex; gap: 0.5rem; } .row > * { flex: 1; }
-  .hint { color: #555; font-size: 0.85rem; }
-</style>
+<title>PayLink — Bill Payment & Wallet Console</title>
+<link rel="stylesheet" href="css/layout.css">
+<link rel="stylesheet" href="css/components.css">
 </head>
 <body>
-<h1>PayLink demo client</h1>
-<p class="hint">Single-file demo page (no framework, no build step). It calls the
-same API as <code>scripts/paylink-cli.js</code>. When served by the app it is at
-<code>/demo</code>; opened as a file it talks to the API base URL below.</p>
-
-<section>
-  <h2>API</h2>
-  <label for="baseUrl">API base URL</label>
-  <input id="baseUrl" type="text">
-  <p class="hint">Login status: <span id="authStatus">not logged in</span></p>
-</section>
-
-<section>
-  <h2>1. Log in or register</h2>
-  <label for="phone">Phone</label>
-  <input id="phone" type="tel" autocomplete="username" placeholder="+201012345678">
-  <label for="password">Password (min. 8 chars)</label>
-  <input id="password" type="password" autocomplete="current-password">
-  <button id="loginBtn" type="button">Log in</button>
-  <button id="registerBtn" type="button">Register</button>
-  <button id="logoutBtn" type="button">Log out</button>
-  <p class="hint">The JWT is kept in this browser's localStorage so the steps
-  below can call authenticated endpoints. Dev demo only: use throwaway
-  credentials, never a real account.</p>
-</section>
-
-<section>
-  <h2>2. Wallet</h2>
-  <p id="walletLine">Not loaded yet.</p>
-  <label for="topupAmount">Top up amount (EGP)</label>
-  <input id="topupAmount" type="text" value="1000.00">
-  <button id="refreshWalletBtn" type="button">Refresh wallet</button>
-  <button id="topupBtn" type="button">Top up</button>
-</section>
-
-<section>
-  <h2>3. Billers and inquiry</h2>
-  <button id="loadBillersBtn" type="button">Load billers</button>
-  <label for="serviceSelect">Biller service</label>
-  <select id="serviceSelect"><option value="">Load billers first</option></select>
-  <label for="accountRef">Account / meter number</label>
-  <input id="accountRef" type="text" value="METER-001">
-  <button id="inquiryBtn" type="button">Inquire</button>
-  <p id="inquiryLine" class="hint">No inquiry yet.</p>
-</section>
-
-<section>
-  <h2>4. Pay (idempotent)</h2>
-  <label for="inquiryId">Inquiry ID</label>
-  <input id="inquiryId" type="text">
-  <label for="idempotencyKey">Idempotency-Key (fixed key = replay returns the same payment)</label>
-  <div class="row">
-    <input id="idempotencyKey" type="text">
-    <button id="newKeyBtn" type="button">New key</button>
+<header>
+  <div class="header-inner">
+    <div class="brand">
+      <div class="brand-logo">P</div>
+      <div>
+        <h1>PayLink Operations &amp; Demo Console</h1>
+        <small>All 4 roles &bull; Real NestJS API &bull; OpenAPI at <a href="/api-json" target="_blank">/api-json</a></small>
+      </div>
+    </div>
+    <div class="header-controls">
+      <span id="healthBadge" class="pill">Health: unknown</span>
+      <button id="healthBtn" class="btn secondary" type="button">Check /health</button>
+      <span id="authBadge" class="pill warn">Not logged in</span>
+    </div>
   </div>
-  <button id="payBtn" type="button">Pay</button>
-</section>
+</header>
 
-<section>
-  <h2>5. Payment status</h2>
-  <label for="reference">Payment reference</label>
-  <input id="reference" type="text" placeholder="PAY-...">
-  <button id="statusBtn" type="button">Check status</button>
-</section>
+<div class="container">
+  <!-- Global Auth & API Bar -->
+  <div class="auth-bar">
+    <div>
+      <label for="baseUrl">API Base URL</label>
+      <input id="baseUrl" type="text">
+    </div>
+    <div>
+      <label for="phone">Phone</label>
+      <input id="phone" type="tel" autocomplete="username" placeholder="+201012345678">
+    </div>
+    <div>
+      <label for="password">Password (min 8 chars)</label>
+      <input id="password" type="password" autocomplete="current-password" placeholder="correct-password">
+    </div>
+    <div class="auth-actions">
+      <button id="registerBtn" class="btn" type="button">Register Customer</button>
+      <button id="loginBtn" class="btn secondary" type="button">Log In</button>
+      <button id="logoutBtn" class="btn secondary" type="button">Log Out</button>
+    </div>
+  </div>
 
-<h2>Result</h2>
-<pre id="output">Nothing yet. Log in above to begin.</pre>
+  <details style="margin-bottom: 1rem;">
+    <summary>Demo Role Setup (how to test Agent, Support, and Admin accounts)</summary>
+    <p class="hint">
+      <code>POST /auth/register</code> creates a <code>CUSTOMER</code> account. To test <strong>Agent</strong>, <strong>Support</strong>, or <strong>Admin</strong> in a fresh DB, register a phone number above and promote its role in Postgres:
+      <br><code class="inline">docker compose exec db psql -U mopay -d mopay -c "UPDATE users SET role='ADMIN' WHERE phone='+201099999999';"</code>
+      (replace <code>ADMIN</code> with <code>AGENT</code> or <code>SUPPORT</code>), then click <strong>Log In</strong>.
+    </p>
+  </details>
 
-<script>
-'use strict';
-var $ = function (id) { return document.getElementById(id); };
+  <!-- Scenario Tabs -->
+  <div class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="customer" type="button">1. Customer</button>
+    <button class="tab-btn" data-tab="agent" type="button">2. Agent</button>
+    <button class="tab-btn" data-tab="support" type="button">3. Customer Support</button>
+    <button class="tab-btn" data-tab="admin" type="button">4. Admin</button>
+  </div>
 
-// When served by the Nest app (/demo) the API is same-origin; when opened
-// as a file:// page default to the local dev stack.
-var defaultBase = window.location.protocol.indexOf('http') === 0
-  ? window.location.origin
-  : 'http://localhost:3000';
-$('baseUrl').value = localStorage.getItem('paylink.baseUrl') || defaultBase;
-$('baseUrl').addEventListener('change', function () {
-  localStorage.setItem('paylink.baseUrl', $('baseUrl').value.trim());
-});
+  <div class="workspace">
+    <!-- Left Column: Active Scenario -->
+    <div>
+      <!-- TAB 1: CUSTOMER -->
+      <div id="tab-customer" class="panel active">
+        <div class="card">
+          <div class="card-header">
+            <h2>Wallet &amp; Ledger History</h2>
+            <span class="endpoint-tag">GET /wallet &bull; POST /wallet/top-up</span>
+          </div>
+          <div class="kpi-row">
+            <div class="kpi">
+              <div class="kpi-label">Available Balance</div>
+              <div id="custAvailable" class="kpi-val">—</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Held Balance</div>
+              <div id="custHeld" class="kpi-val">—</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">User ID</div>
+              <div id="custUserId" class="kpi-val mono" style="font-size:0.75rem;word-break:break-all;">—</div>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="topupAmount">Card Top-up Amount (EGP)</label>
+              <input id="topupAmount" type="text" value="1000.00">
+            </div>
+            <div style="display:flex;align-items:end;gap:0.5rem;">
+              <button id="topupBtn" class="btn" type="button">Top Up</button>
+              <button id="refreshWalletBtn" class="btn secondary" type="button">Refresh Wallet</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Type</th><th>Bucket</th><th>Amount</th><th>Created</th></tr>
+              </thead>
+              <tbody id="walletHistoryBody">
+                <tr><td colspan="4" class="hint">Click Refresh Wallet to load ledger entries.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="btn-row">
+            <button id="walletPrevBtn" class="btn secondary" type="button">Prev Page</button>
+            <span id="walletPageLabel" class="hint" style="align-self:center;">Page 1</span>
+            <button id="walletNextBtn" class="btn secondary" type="button">Next Page</button>
+          </div>
+        </div>
 
-function token() { return localStorage.getItem('paylink.accessToken') || ''; }
-function setAuthStatus(text) { $('authStatus').textContent = text; }
-function refreshAuthStatus() {
-  setAuthStatus(token() ? 'logged in' : 'not logged in');
-}
-refreshAuthStatus();
+        <div class="card">
+          <div class="card-header">
+            <h2>Billers &amp; Bill Inquiry</h2>
+            <span class="endpoint-tag">GET /billers &bull; POST /inquiries</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="serviceSelect">Biller Service</label>
+              <select id="serviceSelect"><option value="">Click Load Billers first</option></select>
+            </div>
+            <div>
+              <label for="accountRef">Account / Meter / Phone Ref</label>
+              <input id="accountRef" type="text" value="METER-001">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="loadBillersBtn" class="btn secondary" type="button">Load Billers</button>
+            <button id="inquiryBtn" class="btn" type="button">Run Inquiry</button>
+          </div>
+          <p id="inquiryLine" class="hint">No inquiry yet.</p>
+        </div>
 
-function show(data) {
-  $('output').textContent = typeof data === 'string'
-    ? data
-    : JSON.stringify(data, null, 2);
-  $('output').classList.remove('error');
-}
-function showError(status, data) {
-  $('output').textContent = 'HTTP ' + status + '\n' +
-    (typeof data === 'string' ? data : JSON.stringify(data, null, 2));
-  $('output').classList.add('error');
-}
+        <div class="card">
+          <div class="card-header">
+            <h2>Pay Bill (Idempotent)</h2>
+            <span class="endpoint-tag">POST /payments</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="inquiryId">Inquiry ID</label>
+              <input id="inquiryId" type="text" placeholder="Auto-filled from Inquiry">
+            </div>
+            <div>
+              <label for="idempotencyKey">Idempotency-Key (keep same to test replay)</label>
+              <div style="display:flex;gap:0.4rem;">
+                <input id="idempotencyKey" type="text">
+                <button id="newKeyBtn" class="btn secondary" type="button">New</button>
+              </div>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="payBtn" class="btn success" type="button">Pay Bill</button>
+          </div>
+        </div>
 
-async function api(method, path, body, extraHeaders) {
-  var headers = Object.assign({}, extraHeaders || {});
-  if (token()) headers.Authorization = 'Bearer ' + token();
-  var options = { method: method, headers: headers };
-  if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    options.body = JSON.stringify(body);
-  }
-  var base = $('baseUrl').value.trim().replace(/\/+$/, '');
-  var response = await fetch(base + path, options);
-  var text = await response.text();
-  var data;
-  try { data = JSON.parse(text); } catch (e) { data = text; }
-  if (!response.ok) {
-    var err = new Error('HTTP ' + response.status);
-    err.status = response.status;
-    err.data = data;
-    throw err;
-  }
-  return data;
-}
+        <div class="card">
+          <div class="card-header">
+            <h2>Payment Status &amp; Refund Request</h2>
+            <span class="endpoint-tag">GET /payments/:ref &bull; POST /payments/:ref/refunds</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="reference">Payment Reference</label>
+              <input id="reference" type="text" placeholder="PAY-...">
+            </div>
+            <div>
+              <label for="refundReason">Refund Reason (optional)</label>
+              <input id="refundReason" type="text" placeholder="Paid wrong meter">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="statusBtn" class="btn secondary" type="button">Check Status</button>
+            <button id="requestRefundBtn" class="btn danger" type="button">Request Refund</button>
+          </div>
+        </div>
+      </div>
 
-async function run(fn) {
-  try {
-    show(await fn());
-  } catch (err) {
-    if (err && err.status) showError(err.status, err.data);
-    else showError(0, 'Network error: ' + (err && err.message ? err.message : err) +
-      '\nIs the stack running and the API base URL correct?');
-  }
-}
+      <!-- TAB 2: AGENT -->
+      <div id="tab-agent" class="panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Agent Float Wallet &amp; Commissions</h2>
+            <span class="endpoint-tag">GET /wallet &bull; POST /wallet/top-up</span>
+          </div>
+          <div class="kpi-row">
+            <div class="kpi">
+              <div class="kpi-label">Agent Float (Available)</div>
+              <div id="agentAvailable" class="kpi-val">—</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Agent Held</div>
+              <div id="agentHeld" class="kpi-val">—</div>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="agentTopupAmount">Load Agent Float (EGP)</label>
+              <input id="agentTopupAmount" type="text" value="5000.00">
+            </div>
+            <div style="display:flex;align-items:end;gap:0.5rem;">
+              <button id="agentTopupBtn" class="btn" type="button">Top Up Float</button>
+              <button id="agentRefreshWalletBtn" class="btn secondary" type="button">Refresh</button>
+            </div>
+          </div>
+          <p class="hint">When an Agent pays a bill via Inquiry + Pay, 40% of the service fee is credited to the Agent wallet as <code>COMMISSION</code>.</p>
+        </div>
 
-function requireLogin() {
-  if (!token()) { show('Log in or register first (step 1).'); return false; }
-  return true;
-}
+        <div class="card">
+          <div class="card-header">
+            <h2>Agent Cash Top-Up for Customer</h2>
+            <span class="endpoint-tag">POST /wallet/top-up/agent-cash</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="agentCustPhone">Customer Phone</label>
+              <input id="agentCustPhone" type="tel" placeholder="+201012345678">
+            </div>
+            <div>
+              <label for="agentCashAmount">Cash Amount (EGP)</label>
+              <input id="agentCashAmount" type="text" value="500.00">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="agentCashTopupBtn" class="btn success" type="button">Credit Customer Wallet</button>
+          </div>
+        </div>
 
-async function loadWallet() {
-  var wallet = await api('GET', '/wallet');
-  $('walletLine').textContent =
-    'Available: ' + wallet.available + ' ' + wallet.currency +
-    ' | Held: ' + wallet.held;
-  return wallet;
-}
+        <div class="card">
+          <div class="card-header">
+            <h2>Pay Bill at Agent Terminal (40% Commission)</h2>
+            <span class="endpoint-tag">GET /billers &bull; POST /inquiries &bull; POST /payments</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="agentServiceSelect">Biller Service</label>
+              <select id="agentServiceSelect"><option value="">Load Billers first</option></select>
+            </div>
+            <div>
+              <label for="agentAccountRef">Customer Meter / Account Ref</label>
+              <input id="agentAccountRef" type="text" value="METER-001">
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:0.6rem;">
+            <div>
+              <label for="agentInquiryId">Inquiry ID</label>
+              <input id="agentInquiryId" type="text">
+            </div>
+            <div>
+              <label for="agentIdemKey">Idempotency-Key</label>
+              <input id="agentIdemKey" type="text">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="agentLoadBillersBtn" class="btn secondary" type="button">Load Billers</button>
+            <button id="agentInquireBtn" class="btn secondary" type="button">Run Inquiry</button>
+            <button id="agentPayBtn" class="btn success" type="button">Pay as Agent</button>
+          </div>
+        </div>
+      </div>
 
-function saveLogin(data, phone) {
-  localStorage.setItem('paylink.accessToken', data.accessToken);
-  if (phone) $('phone').value = phone;
-  refreshAuthStatus();
-}
+      <!-- TAB 3: CUSTOMER SUPPORT -->
+      <div id="tab-support" class="panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Search Payment &amp; Full History</h2>
+            <span class="endpoint-tag">GET /support/payments/:ref &bull; GET /admin/ping</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="supportPayRef">Payment Reference</label>
+              <input id="supportPayRef" type="text" placeholder="PAY-...">
+            </div>
+            <div style="display:flex;align-items:end;gap:0.5rem;">
+              <button id="supportSearchBtn" class="btn" type="button">Search Payment</button>
+              <button id="supportPingBtn" class="btn secondary" type="button">Ping</button>
+            </div>
+          </div>
+        </div>
 
-$('loginBtn').addEventListener('click', function () {
-  run(async function () {
-    var phone = $('phone').value.trim();
-    var data = await api('POST', '/auth/login', {
-      phone: phone, password: $('password').value,
-    });
-    saveLogin(data, phone);
-    return Object.assign({}, data, { accessToken: '<saved in localStorage>' });
-  });
-});
+        <div class="card">
+          <div class="card-header">
+            <h2>Refund Approval Queue</h2>
+            <span class="endpoint-tag">POST /support/refunds/:id/approve | reject</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="refundId">Refund ID (UUID)</label>
+              <input id="refundId" type="text" placeholder="Auto-filled after Request Refund">
+            </div>
+            <div>
+              <label for="rejectReason">Rejection Reason (for Reject)</label>
+              <input id="rejectReason" type="text" placeholder="Biller confirmed delivery">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="approveRefundBtn" class="btn success" type="button">Approve Refund</button>
+            <button id="rejectRefundBtn" class="btn danger" type="button">Reject Refund</button>
+          </div>
+        </div>
 
-$('registerBtn').addEventListener('click', function () {
-  run(async function () {
-    var phone = $('phone').value.trim();
-    var data = await api('POST', '/auth/register', {
-      phone: phone, password: $('password').value,
-    });
-    saveLogin(data, phone);
-    return Object.assign({}, data, { accessToken: '<saved in localStorage>' });
-  });
-});
+        <div class="card">
+          <div class="card-header">
+            <h2>Account Block / Unblock</h2>
+            <span class="endpoint-tag">POST /support/accounts/:userId/block | unblock</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="blockUserId">Target User ID (UUID)</label>
+              <input id="blockUserId" type="text" placeholder="User UUID">
+            </div>
+            <div>
+              <label for="blockReason">Block Reason</label>
+              <input id="blockReason" type="text" placeholder="Suspicious velocity">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="blockUserBtn" class="btn danger" type="button">Block Account</button>
+            <button id="unblockUserBtn" class="btn success" type="button">Unblock Account</button>
+          </div>
+        </div>
 
-$('logoutBtn').addEventListener('click', function () {
-  localStorage.removeItem('paylink.accessToken');
-  refreshAuthStatus();
-  $('walletLine').textContent = 'Not loaded yet.';
-  show('Logged out (token removed from localStorage).');
-});
+        <div class="card">
+          <div class="card-header">
+            <h2>Audit Logs (Immutable)</h2>
+            <span class="endpoint-tag">GET /support/audit-logs</span>
+          </div>
+          <div class="btn-row" style="margin-top:0;">
+            <button id="loadAuditBtn" class="btn secondary" type="button">Load Audit Logs</button>
+            <button id="auditPrevBtn" class="btn secondary" type="button">Prev</button>
+            <span id="auditPageLabel" class="hint" style="align-self:center;">Page 1</span>
+            <button id="auditNextBtn" class="btn secondary" type="button">Next</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Action</th><th>Entity</th><th>Actor</th><th>Time</th></tr>
+              </thead>
+              <tbody id="auditBody">
+                <tr><td colspan="4" class="hint">Click Load Audit Logs.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
 
-$('refreshWalletBtn').addEventListener('click', function () {
-  if (!requireLogin()) return;
-  run(loadWallet);
-});
+      <!-- TAB 4: ADMIN -->
+      <div id="tab-admin" class="panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>Daily Totals Report</h2>
+            <span class="endpoint-tag">GET /admin/reports/daily-totals &bull; GET /admin/ping</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="reportDate">Date (YYYY-MM-DD)</label>
+              <input id="reportDate" type="date">
+            </div>
+            <div style="display:flex;align-items:end;gap:0.5rem;">
+              <button id="dailyTotalsBtn" class="btn" type="button">Load Daily Totals</button>
+              <button id="adminPingBtn" class="btn secondary" type="button">Admin Ping</button>
+            </div>
+          </div>
+          <div class="kpi-row" style="margin-top:0.75rem;">
+            <div class="kpi"><div class="kpi-label">Payments</div><div id="kpiCount" class="kpi-val">—</div></div>
+            <div class="kpi"><div class="kpi-label">Volume (EGP)</div><div id="kpiAmount" class="kpi-val">—</div></div>
+            <div class="kpi"><div class="kpi-label">Fees Earned</div><div id="kpiFees" class="kpi-val">—</div></div>
+            <div class="kpi"><div class="kpi-label">Commissions Paid</div><div id="kpiComm" class="kpi-val">—</div></div>
+          </div>
+        </div>
 
-$('topupBtn').addEventListener('click', function () {
-  if (!requireLogin()) return;
-  run(async function () {
-    var data = await api('POST', '/wallet/top-up', {
-      amount: $('topupAmount').value.trim(),
-    });
-    $('walletLine').textContent =
-      'Available: ' + data.available + ' ' + data.currency + ' | Held: ' + data.held;
-    return data;
-  });
-});
+        <div class="card">
+          <div class="card-header">
+            <h2>Biller &amp; Service Catalog Management</h2>
+            <span class="endpoint-tag">POST / PATCH / disable /admin/billers</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="adminBillerSelect">Quick-fill Existing Biller</label>
+              <select id="adminBillerSelect"><option value="">Click Refresh Catalog</option></select>
+            </div>
+            <div style="display:flex;align-items:end;">
+              <button id="adminLoadCatalogBtn" class="btn secondary" type="button">Refresh Catalog</button>
+            </div>
+          </div>
 
-$('loadBillersBtn').addEventListener('click', function () {
-  run(async function () {
-    var billers = await api('GET', '/billers');
-    var select = $('serviceSelect');
-    select.innerHTML = '';
-    billers.forEach(function (biller) {
-      (biller.services || []).forEach(function (service) {
-        var option = document.createElement('option');
-        option.value = service.id;
-        option.textContent = biller.name + ' - ' + service.name +
-          ' (' + service.category + ')';
-        select.appendChild(option);
-      });
-    });
-    if (!select.options.length) {
-      var empty = document.createElement('option');
-      empty.value = '';
-      empty.textContent = 'No services in catalog (see README setup)';
-      select.appendChild(empty);
-    }
-    return billers;
-  });
-});
+          <hr style="border:none;border-top:1px solid var(--border);margin:0.9rem 0;">
+          <div class="grid-2">
+            <div>
+              <label for="billerIdInput">Biller ID (for Update / Disable / Add Service)</label>
+              <input id="billerIdInput" type="text" placeholder="UUID">
+            </div>
+            <div>
+              <label for="billerNameInput">Biller Name</label>
+              <input id="billerNameInput" type="text" placeholder="ElectroCo">
+            </div>
+            <div>
+              <label for="billerCodeInput">Biller Code</label>
+              <input id="billerCodeInput" type="text" placeholder="ELECTROCO">
+            </div>
+            <div>
+              <label for="billerActiveInput">Active</label>
+              <select id="billerActiveInput">
+                <option value="true">true</option>
+                <option value="false">false</option>
+              </select>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="createBillerBtn" class="btn" type="button">Create Biller</button>
+            <button id="updateBillerBtn" class="btn secondary" type="button">Update Biller</button>
+            <button id="disableBillerBtn" class="btn danger" type="button">Disable Biller</button>
+          </div>
 
-$('inquiryBtn').addEventListener('click', function () {
-  if (!requireLogin()) return;
-  run(async function () {
-    var data = await api('POST', '/inquiries', {
-      billerServiceId: $('serviceSelect').value,
-      accountRef: $('accountRef').value.trim(),
-    });
-    $('inquiryId').value = data.id;
-    $('inquiryLine').textContent =
-      'Due: ' + data.amount + ' + fee ' + data.fee + ' = ' + data.total +
-      ' EGP (expires ' + data.expiresAt + ')';
-    return data;
-  });
-});
+          <hr style="border:none;border-top:1px solid var(--border);margin:0.9rem 0;">
+          <div class="grid-2">
+            <div>
+              <label for="serviceIdInput">Service ID (for Update / Disable)</label>
+              <input id="serviceIdInput" type="text" placeholder="UUID">
+            </div>
+            <div>
+              <label for="svcNameInput">Service Name</label>
+              <input id="svcNameInput" type="text" placeholder="Electricity bill">
+            </div>
+            <div>
+              <label for="svcCodeInput">Service Code</label>
+              <input id="svcCodeInput" type="text" placeholder="ELECTRICITY">
+            </div>
+            <div>
+              <label for="svcCategoryInput">Category</label>
+              <select id="svcCategoryInput">
+                <option value="ELECTRICITY">ELECTRICITY</option>
+                <option value="WATER">WATER</option>
+                <option value="MOBILE">MOBILE</option>
+                <option value="INTERNET">INTERNET</option>
+              </select>
+            </div>
+            <div>
+              <label for="svcFieldsInput">Required Fields (comma-separated)</label>
+              <input id="svcFieldsInput" type="text" value="meterNumber">
+            </div>
+            <div class="grid-2" style="gap:0.4rem;">
+              <div>
+                <label for="svcMinInput">Min Amount</label>
+                <input id="svcMinInput" type="text" value="5.00">
+              </div>
+              <div>
+                <label for="svcMaxInput">Max Amount</label>
+                <input id="svcMaxInput" type="text" value="10000.00">
+              </div>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="createServiceBtn" class="btn" type="button">Create Service</button>
+            <button id="updateServiceBtn" class="btn secondary" type="button">Update Service</button>
+            <button id="disableServiceBtn" class="btn danger" type="button">Disable Service</button>
+          </div>
+        </div>
 
-function newKey() {
-  $('idempotencyKey').value =
-    window.crypto && crypto.randomUUID
-      ? crypto.randomUUID()
-      : 'demo-pay-' + Date.now();
-}
-$('newKeyBtn').addEventListener('click', newKey);
-newKey();
+        <div class="card">
+          <div class="card-header">
+            <h2>Fee Rules &amp; Promotions</h2>
+            <span class="endpoint-tag">PATCH /admin/fee-rules/:ruleId</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="feeRulePreset">Seeded Fee Rule Preset</label>
+              <select id="feeRulePreset">
+                <option value="00000000-0000-0000-0000-000000000201">ELECTRICITY (FIXED 2.50)</option>
+                <option value="00000000-0000-0000-0000-000000000202">WATER (FIXED 2.50)</option>
+                <option value="00000000-0000-0000-0000-000000000203">MOBILE (PERCENT 1.50%, min 1.00)</option>
+                <option value="00000000-0000-0000-0000-000000000204">INTERNET (TIERED 200 -> 2.00/4.00)</option>
+              </select>
+            </div>
+            <div>
+              <label for="feeRuleId">Rule ID (UUID)</label>
+              <input id="feeRuleId" type="text" value="00000000-0000-0000-0000-000000000201">
+            </div>
+            <div>
+              <label for="feeFixed">Fixed Fee (optional)</label>
+              <input id="feeFixed" type="text" placeholder="2.50">
+            </div>
+            <div>
+              <label for="feePercent">Percent (optional)</label>
+              <input id="feePercent" type="text" placeholder="1.50">
+            </div>
+            <div>
+              <label for="feeMin">Min Fee (optional)</label>
+              <input id="feeMin" type="text" placeholder="1.00">
+            </div>
+            <div>
+              <label for="feeActive">Active</label>
+              <select id="feeActive">
+                <option value="">(unchanged)</option>
+                <option value="true">true</option>
+                <option value="false">false</option>
+              </select>
+            </div>
+            <div>
+              <label for="promoStart">Promotion Start ISO (optional)</label>
+              <input id="promoStart" type="text" placeholder="2026-12-01T00:00:00Z">
+            </div>
+            <div>
+              <label for="promoEnd">Promotion End ISO (optional)</label>
+              <input id="promoEnd" type="text" placeholder="2026-12-31T23:59:59Z">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="updateFeeRuleBtn" class="btn" type="button">Update Fee Rule</button>
+          </div>
+        </div>
 
-$('payBtn').addEventListener('click', function () {
-  if (!requireLogin()) return;
-  run(async function () {
-    var data = await api('POST', '/payments', { inquiryId: $('inquiryId').value.trim() }, {
-      'Idempotency-Key': $('idempotencyKey').value.trim(),
-    });
-    if (data.reference) $('reference').value = data.reference;
-    return data;
-  });
-});
+        <div class="card">
+          <div class="card-header">
+            <h2>Platform Config &amp; User Verification</h2>
+            <span class="endpoint-tag">PATCH /admin/config/:key &bull; POST /admin/users/:id/verify</span>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="configKey">Config Key</label>
+              <select id="configKey">
+                <option value="daily_limit_basic">daily_limit_basic (default 5000)</option>
+                <option value="daily_limit_verified">daily_limit_verified (default 30000)</option>
+              </select>
+            </div>
+            <div>
+              <label for="configValue">New Value</label>
+              <input id="configValue" type="text" value="5000">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="updateConfigBtn" class="btn" type="button">Update Config</button>
+          </div>
 
-$('statusBtn').addEventListener('click', function () {
-  if (!requireLogin()) return;
-  run(function () {
-    return api('GET', '/payments/' + encodeURIComponent($('reference').value.trim()));
-  });
-});
-</script>
+          <hr style="border:none;border-top:1px solid var(--border);margin:0.9rem 0;">
+          <div class="grid-2">
+            <div>
+              <label for="verifyUserId">User ID to Verify (BASIC &rarr; VERIFIED)</label>
+              <input id="verifyUserId" type="text" placeholder="User UUID">
+            </div>
+            <div style="display:flex;align-items:end;">
+              <button id="verifyUserBtn" class="btn success" type="button">Verify User</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Column: Live API Inspector -->
+    <aside class="inspector">
+      <div class="card-header" style="margin-bottom:0.4rem;">
+        <h2>Live API Inspector</h2>
+        <span id="lastCallMeta" class="endpoint-tag">Idle</span>
+      </div>
+      <p class="hint" style="margin-top:0;">Shows the exact HTTP request and response from the NestJS backend.</p>
+      <pre id="output">Ready. Check /health or Register/Log In above.</pre>
+    </aside>
+  </div>
+</div>
+<script src="js/core.js"></script>
+<script src="js/customer.js"></script>
+<script src="js/agent.js"></script>
+<script src="js/support.js"></script>
+<script src="js/admin.js"></script>
+<script src="js/boot.js"></script>
 </body>
 </html>
