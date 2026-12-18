@@ -1,41 +1,44 @@
-# MoPay — PayLink Phase 1
+# MoPay — PayLink
 
-Backend for PayLink: customers pay electricity, water, mobile and internet bills from a wallet. The focus of Phase 1 is correctness under failure (timeouts, duplicates, concurrency) and the foundation that later phases build on.
+Backend for PayLink: customers pay electricity, water, mobile and internet bills from a
+wallet. The repository contains the Phase 1 requirements, design and DevOps foundation,
+and the Phase 2 working system: modular monolith, workers, mock billers, tests and CI/CD.
 
-## Phase 1 scope
+## Run in two commands
 
-This repository contains the DevOps foundation and the Phase 1 documentation:
-
-- a minimal NestJS app exposing `GET /health`
-- a PostgreSQL service via Docker Compose
-- a CI workflow that installs, lints, builds and tests on every push
-- the requirements pack in [docs/requirements.md](docs/requirements.md)
-- seven design diagrams (six required plus the architecture view) in [docs/design/](docs/design/)
-- the full Phase 1 report in [docs/PayLink_Phase1_Report.pdf](docs/PayLink_Phase1_Report.pdf)
-- the superseded requirements-only exports, `docs/paylink-phase1-old.pdf` and `docs/paylink-phase1-old.docx`
-
-The `phase-1` tag is the final step: create it on `main` after CI is green.
-
-See [docs/team-notes.md](docs/team-notes.md) for the decisions and handoff notes from the planning session.
-
-## Local development
+Requires Docker with the Compose plugin. Migrations run automatically when the app starts.
 
 ```bash
-cp .env.example .env
-docker compose up --build -d
+cp .env.example .env && docker compose up --build -d
 curl http://localhost:3000/health
 ```
 
 Expected response: `{ "status": "ok" }`.
 
-Stop with `docker compose down`. For the main-branch deploy job, health check
-and rollback steps, see [docs/deploy-runbook.md](docs/deploy-runbook.md).
-For the architecture trade-offs and the deployment options, see
-[docs/architecture-quality-analysis.md](docs/architecture-quality-analysis.md)
-and [docs/deployment-comparison.md](docs/deployment-comparison.md).
-For the design patterns and the test evidence, see
-[docs/pattern-catalogue.md](docs/pattern-catalogue.md) and
-[docs/testing-evidence.md](docs/testing-evidence.md).
+The stack has five services: `app`, `worker`, `db`, `redis` and `mocks`. Stop with
+`docker compose down`.
+
+- API documentation (OpenAPI): <http://localhost:3000/api-json>
+- Demo page: <http://localhost:3000/demo>
+- Mock billers: <http://localhost:4000>
+
+For the main-branch deploy job, health check and rollback steps, see
+[docs/deploy-runbook.md](docs/deploy-runbook.md).
+
+## What is in this repository
+
+- [docs/final-report.md](docs/final-report.md) — final report: architecture, patterns,
+  tests and coverage, pipeline, and AI lessons with prompt-log numbers
+  ([PDF export](docs/PayLink_Final_Report.pdf), 6 pages)
+- [docs/architecture-quality-analysis.md](docs/architecture-quality-analysis.md) and
+  [docs/deployment-comparison.md](docs/deployment-comparison.md)
+- [docs/pattern-catalogue.md](docs/pattern-catalogue.md) and
+  [docs/testing-evidence.md](docs/testing-evidence.md)
+- [docs/requirements.md](docs/requirements.md), [docs/design/](docs/design/) and
+  [docs/PayLink_Phase1_Report.pdf](docs/PayLink_Phase1_Report.pdf)
+- [docs/phase2-spec.md](docs/phase2-spec.md), [docs/adr/](docs/adr/) and
+  [docs/prompt-log.md](docs/prompt-log.md)
+- `scripts/paylink-cli.js` and the static demo page at `/demo`
 
 ## Demo client: CLI and web page
 
