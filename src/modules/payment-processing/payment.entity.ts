@@ -60,6 +60,12 @@ export class Payment {
   @Column({ name: 'request_hash', type: 'varchar', length: 128, nullable: true })
   requestHash!: string | null;
 
+  @Column({ name: 'next_requery_at', type: 'timestamptz', nullable: true })
+  nextRequeryAt!: Date | null;
+
+  @Column({ name: 'requery_count', type: 'int', default: 0 })
+  requeryCount!: number;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;
 

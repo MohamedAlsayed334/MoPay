@@ -5,6 +5,7 @@ import {
   BillerInquiryResult,
   BillerPayOutcome,
   BillerPayRequest,
+  BillerRequeryRequest,
   BillerUnavailableError,
   BillNotFoundError,
 } from '../biller-gateway';
@@ -136,6 +137,47 @@ export class AquaCoAdapter implements BillerGateway {
       outcome: 'CONFIRMED',
       billerReference: tagValue(xml, 'BillerReference'),
     };
+  }
+
+  async requery(request: BillerRequeryRequest): Promise<BillerPayOutcome> {
+    let response: Response;
+    try {
+      response = await this.post(
+        buildEnvelope('Requery', {
+          Reference: request.reference,
+          AccountRef: request.accountRef,
+        }),
+      );
+    } catch (err) {
+      if (err instanceof BillerUnavailableError) {
+        return { outcome: 'TIMEOUT' };
+      }
+      throw err;
+    }
+
+    const xml = await response.text();
+    const errorCode = tagValue(xml, 'ErrorCode');
+
+    if (response.status === 404) {
+      return { outcome: 'TIMEOUT' };
+    }
+    if (response.status === 422) {
+      return { outcome: 'REFUSED', reason: mapAquaCoErrorCode(errorCode) };
+    }
+    if (!response.ok) {
+      return { outcome: 'TIMEOUT' };
+    }
+    const status = tagValue(xml, 'Status');
+    if (status === 'PAID' || status === 'OK') {
+      return {
+        outcome: 'CONFIRMED',
+        billerReference: tagValue(xml, 'BillerReference'),
+      };
+    }
+    if (status === 'REFUSED') {
+      return { outcome: 'REFUSED', reason: mapAquaCoErrorCode(errorCode) || 'BILLER_REFUSED' };
+    }
+    return { outcome: 'TIMEOUT' };
   }
 
   private async post(body: string): Promise<Response> {

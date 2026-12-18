@@ -65,9 +65,12 @@ function failureControl(ref) {
  */
 export function createAquaCoMock(options = {}) {
   const delayMs = options.delayMs ?? AQUACO_DEFAULT_DELAY_MS;
+  const payments = [];
 
   return {
-    reset() {},
+    reset() {
+      payments.length = 0;
+    },
 
     async handle(req, res, url) {
       if (req.method !== 'POST' || url.pathname !== '/aquaco/soap') {
@@ -82,6 +85,7 @@ export function createAquaCoMock(options = {}) {
 
       const isInquire = xml.includes('<AquaCoInquireRequest');
       const isPay = xml.includes('<AquaCoPayRequest');
+      const isRequery = xml.includes('<AquaCoRequeryRequest');
       const accountRef = tagValue(xml, 'AccountRef');
       const control = failureControl(accountRef);
 
@@ -99,7 +103,7 @@ export function createAquaCoMock(options = {}) {
         );
         return true;
       }
-      if (!isInquire && !isPay) {
+      if (!isInquire && !isPay && !isRequery) {
         sendXml(
           res,
           400,
@@ -131,6 +135,45 @@ export function createAquaCoMock(options = {}) {
           okResponse(
             `<BillReference>AQ-BILL-${escapeXml(accountRef)}</BillReference>` +
               `<AmountDue>${AQUACO_AMOUNT_DUE}</AmountDue><Currency>EGP</Currency>`,
+          ),
+        );
+        return true;
+      }
+
+      if (isRequery) {
+        const reference = tagValue(xml, 'Reference');
+        if (!reference) {
+          sendXml(
+            res,
+            400,
+            faultResponse('INVALID_REQUEST', 'Reference is required'),
+          );
+          return true;
+        }
+        if (control === 'REFUSE') {
+          sendXml(
+            res,
+            422,
+            faultResponse('ACCOUNT_BLOCKED', 'AquaCo refused the payment for this account'),
+          );
+          return true;
+        }
+        const found = payments.find((p) => p.reference === reference);
+        if (!found) {
+          sendXml(
+            res,
+            404,
+            faultResponse('NOT_FOUND', `No AquaCo payment for reference ${reference}`),
+          );
+          return true;
+        }
+        sendXml(
+          res,
+          200,
+          okResponse(
+            `<BillerReference>AQ-RCPT-${escapeXml(reference)}</BillerReference>` +
+              `<PaidAmount>${escapeXml(found.amount)}</PaidAmount>` +
+              `<PaidAt>${escapeXml(found.paidAt)}</PaidAt>`,
           ),
         );
         return true;
@@ -186,13 +229,15 @@ export function createAquaCoMock(options = {}) {
         return true;
       }
 
+      const paidAt = new Date().toISOString();
+      payments.push({ reference, accountRef, amount, paidAt });
       sendXml(
         res,
         200,
         okResponse(
           `<BillerReference>AQ-RCPT-${escapeXml(reference)}</BillerReference>` +
             `<PaidAmount>${escapeXml(amount)}</PaidAmount>` +
-            `<PaidAt>${new Date().toISOString()}</PaidAt>`,
+            `<PaidAt>${paidAt}</PaidAt>`,
         ),
       );
       return true;
