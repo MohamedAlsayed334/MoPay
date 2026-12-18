@@ -7,7 +7,6 @@ import {
   SettlementRecord,
 } from '../biller-integration/settlement.port';
 import { moneyToCents } from '../platform/money/money';
-import { PaymentState } from '../payment-processing/payment.entity';
 import {
   INTERNAL_COMMAND_CLIENT,
   InternalCommandClient,
@@ -20,6 +19,10 @@ import { ReconciliationPaymentView } from './reconciliation-payment-view.entity'
 import { SettlementFile } from './settlement-file.entity';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+// Worker modules never import the payment-processing module (ADR-0003);
+// projection states are plain values carried by enriched events.
+const PAYLINK_STATE_COMPLETED = 'Completed';
+const PAYLINK_STATE_UNKNOWN = 'Unknown';
 
 export interface ReconciliationReportItem {
   paymentReference: string;
@@ -115,7 +118,7 @@ export class ReconciliationService {
         continue;
       }
 
-      if (view.state === PaymentState.Completed) {
+      if (view.state === PAYLINK_STATE_COMPLETED) {
         const matches = sameAmount(view.amount, record.amount);
         planned.push({
           paymentReference: record.reference,
@@ -130,7 +133,10 @@ export class ReconciliationService {
         continue;
       }
 
-      if (view.state === PaymentState.Unknown && sameAmount(view.amount, record.amount)) {
+      if (
+        view.state === PAYLINK_STATE_UNKNOWN &&
+        sameAmount(view.amount, record.amount)
+      ) {
         planned.push({
           paymentReference: record.reference,
           billerReference: record.reference,
@@ -162,7 +168,7 @@ export class ReconciliationService {
 
     for (const view of views) {
       if (recordsByReference.has(view.paymentReference)) continue;
-      if (view.state !== PaymentState.Unknown) continue;
+      if (view.state !== PAYLINK_STATE_UNKNOWN) continue;
       planned.push({
         paymentReference: view.paymentReference,
         billerReference: view.paymentReference,
