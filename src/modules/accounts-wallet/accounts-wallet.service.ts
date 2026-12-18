@@ -96,6 +96,16 @@ export interface SettleParams extends MoneyMovementParams {
   entityManager?: EntityManager;
 }
 
+export interface CommissionParams extends MoneyMovementParams {
+  agentWalletId: string;
+  feeIncomeWalletId: string;
+  commission: string;
+  paymentId: string;
+  transactionId: string;
+  /** Join the caller's transaction instead of opening a new one. */
+  entityManager?: EntityManager;
+}
+
 export interface WalletBalance {
   available: string;
   held: string;
@@ -315,8 +325,12 @@ export class AccountsWalletService {
   /** Payer role/verification for fraud limits (Users are owned here, ADR-0003). */
   async getPayerProfile(
     userId: string,
+    entityManager?: EntityManager,
   ): Promise<{ role: UserRole; verificationLevel: VerificationLevel }> {
-    const user = await this.users.findOne({ where: { id: userId } });
+    const repo = entityManager
+      ? entityManager.getRepository(User)
+      : this.users;
+    const user = await repo.findOne({ where: { id: userId } });
     if (!user) {
       throw new NotFoundException('User not found');
     }
@@ -324,8 +338,14 @@ export class AccountsWalletService {
   }
 
   /** Seeded system wallet id (FEE_INCOME, BILLER_CLEARING, CARD_CLEARING). */
-  async getSystemWalletId(systemCode: string): Promise<string> {
-    const wallet = await this.wallets.findOne({ where: { systemCode } });
+  async getSystemWalletId(
+    systemCode: string,
+    entityManager?: EntityManager,
+  ): Promise<string> {
+    const repo = entityManager
+      ? entityManager.getRepository(Wallet)
+      : this.wallets;
+    const wallet = await repo.findOne({ where: { systemCode } });
     if (!wallet) {
       throw new NotFoundException(`System wallet ${systemCode} not found`);
     }
@@ -742,6 +762,74 @@ export class AccountsWalletService {
         feeIncomeWalletId: params.feeIncomeWalletId,
         amount,
         fee,
+        paymentId: params.paymentId,
+      },
+    });
+  }
+
+  /**
+   * US-17/D-8: credits the agent's 40% commission on a completed payment in
+   * one journal: FEE_INCOME AVAILABLE -commission, agent AVAILABLE
+   * +commission, both type COMMISSION and tied to the payment so a refund can
+   * reverse them (D-9). The caller supplies the already-calculated amount.
+   */
+  async creditCommission(params: CommissionParams): Promise<void> {
+    if (params.entityManager) {
+      await this.applyCommission(params.entityManager, params);
+      return;
+    }
+    await this.dataSource.transaction((manager) =>
+      this.applyCommission(manager, params),
+    );
+  }
+
+  private async applyCommission(
+    manager: EntityManager,
+    params: CommissionParams,
+  ): Promise<void> {
+    const commission = assertPositiveMoney(params.commission);
+
+    await this.assertNoDuplicateOperation(
+      manager,
+      params.paymentId,
+      LedgerEntryType.COMMISSION,
+    );
+
+    const walletIds = [params.agentWalletId, params.feeIncomeWalletId].sort();
+    for (const walletId of walletIds) {
+      await this.lockWalletRow(manager, walletId);
+    }
+
+    await this.insertEntries(manager, [
+      {
+        transactionId: params.transactionId,
+        walletId: params.feeIncomeWalletId,
+        bucket: LedgerBucket.AVAILABLE,
+        amount: negateMoney(commission),
+        type: LedgerEntryType.COMMISSION,
+        paymentId: params.paymentId,
+        refundId: null,
+      },
+      {
+        transactionId: params.transactionId,
+        walletId: params.agentWalletId,
+        bucket: LedgerBucket.AVAILABLE,
+        amount: commission,
+        type: LedgerEntryType.COMMISSION,
+        paymentId: params.paymentId,
+        refundId: null,
+      },
+    ]);
+    await this.audit.record(manager, {
+      actorUserId: params.actorUserId ?? null,
+      action: 'WALLET_COMMISSION',
+      entityType: 'LedgerEntry',
+      entityId: params.transactionId,
+      reason: params.reason ?? 'agent commission on completed payment (US-17)',
+      details: {
+        agentWalletId: params.agentWalletId,
+        feeIncomeWalletId: params.feeIncomeWalletId,
+        commission,
         paymentId: params.paymentId,
       },
     });
