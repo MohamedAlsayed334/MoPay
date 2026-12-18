@@ -33,6 +33,9 @@ and rollback steps, see [docs/deploy-runbook.md](docs/deploy-runbook.md).
 For the architecture trade-offs and the deployment options, see
 [docs/architecture-quality-analysis.md](docs/architecture-quality-analysis.md)
 and [docs/deployment-comparison.md](docs/deployment-comparison.md).
+For the design patterns and the test evidence, see
+[docs/pattern-catalogue.md](docs/pattern-catalogue.md) and
+[docs/testing-evidence.md](docs/testing-evidence.md).
 
 ## Without Docker
 
