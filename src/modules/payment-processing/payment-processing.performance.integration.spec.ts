@@ -13,8 +13,9 @@ import { AuthModule } from '../auth/auth.module';
 import { AuditModule } from '../platform/audit/audit.module';
 import { DatabaseModule } from '../platform/database/database.module';
 import { startMockBillers, type RunningMockBillers } from '../../testing/mock-billers';
-import { Payment } from './payment.entity';
+import { Payment, PaymentState } from './payment.entity';
 import { PaymentProcessingModule } from './payment-processing.module';
+import { PaymentProcessingService } from './payment-processing.service';
 
 const describeIfInfra = process.env.DATABASE_URL ? describe : describe.skip;
 
@@ -48,6 +49,7 @@ describeIfInfra('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () 
   let ledger: Repository<LedgerEntry>;
   let dataSource: DataSource;
   let wallets: AccountsWalletService;
+  let paymentService: PaymentProcessingService;
   let jwt: JwtService;
   let mockBillers: RunningMockBillers;
   const previousElectrocoBaseUrl = process.env.ELECTROCO_BASE_URL;
@@ -77,6 +79,7 @@ describeIfInfra('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () 
     ledger = app.get(getRepositoryToken(LedgerEntry));
     dataSource = app.get(DataSource);
     wallets = app.get(AccountsWalletService);
+    paymentService = app.get(PaymentProcessingService);
     jwt = app.get(JwtService);
   });
 
@@ -209,80 +212,88 @@ describeIfInfra('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () 
     const distinctPerWallet = 10; // 500 distinct payments
     const amount = '10.00';
     const fee = '1.00';
+    const total = '11.00';
 
-    const users: Array<{ token: string; userId: string; walletId: string }> = [];
+    const users: Array<{ userId: string; walletId: string }> = [];
     for (let i = 0; i < walletCount; i++) {
       const user = await createUser(i, '2016');
-      // Fund enough for exactly 5 successful payments out of 10 distinct (55.00).
+      // Fund enough for exactly 5 successful holds out of 10 distinct (55.00).
       await wallets.topUpCard({ ownerUserId: user.userId, amount: '55.00' });
-      users.push(user);
+      users.push({ userId: user.userId, walletId: user.walletId });
     }
 
-    // 1,000 requests total across 50 wallets: for each wallet 10 distinct idempotency keys,
-    // each sent twice (duplicate/concurrent) = 20 requests/wallet.
-    type Req = { token: string; key: string; body: Record<string, unknown> };
-    const requests: Req[] = [];
+    // Create 500 Initiated payments (10 per wallet). These are the targets for hold requests.
+    const created: Payment[] = [];
     for (let w = 0; w < walletCount; w++) {
       for (let i = 0; i < distinctPerWallet; i++) {
-        const key = `nfr1-w${w}-k${i}`;
-        const body = {
+        const payment = await paymentService.createPayment({
+          initiatedByUserId: users[w].userId,
+          payerWalletId: users[w].walletId,
           billerServiceId: randomUUID(),
           accountRef: `NFR1-${w}-${i}`,
           amount,
           fee,
-        };
-        requests.push({ token: users[w].token, key, body });
-        requests.push({ token: users[w].token, key, body }); // duplicate
+          total,
+        });
+        created.push(payment);
       }
     }
-    expect(requests).toHaveLength(1000);
+    expect(created).toHaveLength(500);
+
+    // 1,000 concurrent/duplicate hold requests across the 50 wallets:
+    // each distinct payment is targeted twice (duplicate/concurrent attempt).
+    const holdRequests: string[] = [];
+    for (const p of created) {
+      holdRequests.push(p.id);
+      holdRequests.push(p.id);
+    }
+    expect(holdRequests).toHaveLength(1000);
 
     // Shuffle to interleave wallets and duplicates.
-    for (let i = requests.length - 1; i > 0; i--) {
+    for (let i = holdRequests.length - 1; i > 0; i--) {
       const j = (i * 13 + 7) % (i + 1);
-      [requests[i], requests[j]] = [requests[j], requests[i]];
+      [holdRequests[i], holdRequests[j]] = [holdRequests[j], holdRequests[i]];
     }
 
-    const responses = await mapWithConcurrency(requests, 100, async (req) => {
-      const res = await request(app.getHttpServer())
-        .post('/payments')
-        .set('Authorization', `Bearer ${req.token}`)
-        .set('Idempotency-Key', req.key)
-        .send(req.body);
-      return { status: res.status, body: res.body as Record<string, unknown> };
+    const outcomes = await mapWithConcurrency(holdRequests, 100, async (paymentId) => {
+      try {
+        const result = await paymentService.holdForPayment(paymentId);
+        return { ok: true as const, state: result.state, reason: result.reason ?? null };
+      } catch (err) {
+        return { ok: false as const, error: (err as Error).message };
+      }
     });
 
-    // Every request returns the pay endpoint response (create or idempotent replay).
-    for (const res of responses) {
-      expect(res.status).toBe(201);
-      expect(res.body.reference).toEqual(expect.any(String));
-    }
-
-    // No double charges / duplicate payment rows: 50 wallets * 10 distinct keys = 500 payments.
-    expect(await payments.count()).toBe(500);
-
-    // Each (user,key) pair has exactly one row.
-    const distinctKeys = await dataSource.query(
-      `SELECT initiated_by_user_id, idempotency_key, COUNT(*)::int AS c
-       FROM payments GROUP BY initiated_by_user_id, idempotency_key`,
-    );
-    for (const row of distinctKeys) {
-      expect(Number(row.c)).toBe(1);
-    }
-
-    // Duplicate responses returned the same reference as the original for same token+key.
-    const byKey = new Map<string, string>();
-    for (let i = 0; i < requests.length; i++) {
-      const mapKey = `${requests[i].token}::${requests[i].key}`;
-      const ref = String(responses[i].body.reference);
-      const seen = byKey.get(mapKey);
-      if (seen) {
-        expect(ref).toBe(seen);
+    // Every attempt either held, was rejected for insufficient funds, or was a duplicate-hold
+    // attempt on an already-held payment. No unexpected errors.
+    for (const outcome of outcomes) {
+      if (!outcome.ok) {
+        expect(outcome.error).toMatch(/only an Initiated payment|not allowed|already/i);
       } else {
-        byKey.set(mapKey, ref);
+        expect([PaymentState.FundsHeld, PaymentState.Rejected]).toContain(outcome.state);
+        if (outcome.state === PaymentState.Rejected) {
+          expect(outcome.reason).toBe('INSUFFICIENT_FUNDS');
+        }
       }
     }
-    expect(byKey.size).toBe(500);
+
+    // No double charges: at most one HOLD ledger pair per payment.
+    const holdCounts = await dataSource.query(
+      `SELECT payment_id, COUNT(*)::int AS c FROM ledger_entries WHERE type = 'HOLD' GROUP BY payment_id`,
+    );
+    for (const row of holdCounts) {
+      expect(Number(row.c)).toBe(2); // one debit + one credit per hold
+    }
+
+    // Exactly 500 payments total, each resolved; no extra payment rows.
+    expect(await payments.count()).toBe(500);
+    const states = await dataSource.query(
+      `SELECT state, COUNT(*)::int AS c FROM payments GROUP BY state ORDER BY state`,
+    );
+    const stateMap = new Map(states.map((r: { state: string; c: number }) => [r.state, Number(r.c)]));
+    // Each wallet had funds for 5 of 10: 50*5 held, 50*5 rejected.
+    expect(stateMap.get(PaymentState.FundsHeld)).toBe(250);
+    expect(stateMap.get(PaymentState.Rejected)).toBe(250);
 
     // No negative balances across all wallets/buckets.
     const balances = await dataSource.query(`
@@ -294,7 +305,7 @@ describeIfInfra('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () 
       expect(Number(row.sum)).toBeGreaterThanOrEqual(0);
     }
 
-    // Per-wallet invariants: no negative, funds conserved.
+    // Per-wallet invariants: no negative, funds conserved, held == 5*11.00.
     for (const user of users) {
       const balance = await wallets.getBalance(user.walletId);
       const available = Number(balance.available);
@@ -302,6 +313,8 @@ describeIfInfra('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () 
       expect(available).toBeGreaterThanOrEqual(0);
       expect(held).toBeGreaterThanOrEqual(0);
       expect(available + held).toBeCloseTo(55, 2);
+      expect(held).toBeCloseTo(55, 2); // 5 held * 11.00
+      expect(available).toBeCloseTo(0, 2);
 
       const walletLedger = await ledger.find({ where: { walletId: user.walletId } });
       const sum = walletLedger.reduce((acc, e) => acc + Number(e.amount), 0);
