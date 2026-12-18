@@ -1,4 +1,4 @@
-﻿import { MigrationInterface, QueryRunner } from 'typeorm';
+import { MigrationInterface, QueryRunner } from 'typeorm';
 
 export class PaymentRequerySchedule1765901000000 implements MigrationInterface {
   name = 'PaymentRequerySchedule1765901000000';

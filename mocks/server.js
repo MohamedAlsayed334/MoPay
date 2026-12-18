@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 /**
  * Independent mock billers platform (phase2-spec section 4).

@@ -6,7 +6,6 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, LessThanOrEqual, Repository } from 'typeorm';
@@ -52,11 +51,6 @@ export interface PaymentRequeryConfig {
   delaysMinutes: number[];
   maxAttempts: number;
 }
-
-const DEFAULT_REQUERY_CONFIG: PaymentRequeryConfig = {
-  delaysMinutes: [1, 5, 15],
-  maxAttempts: 3,
-};
 
 export type { BillerOutcome } from './payment-states';
 
@@ -201,31 +195,24 @@ export class PaymentProcessingService {
     private readonly fraudHistory: PaymentFraudHistoryAdapter,
     @Inject(AUDIT_PORT)
     private readonly audit: AuditPort,
-    @Optional() @Inject(PAYMENT_CLOCK)
-    private readonly clock?: PaymentClock,
-    @Optional() @Inject(PAYMENT_REQUERY_CONFIG)
-    private readonly requeryConfig?: PaymentRequeryConfig,
+    @Inject(PAYMENT_CLOCK)
+    private readonly clock: PaymentClock,
+    @Inject(PAYMENT_REQUERY_CONFIG)
+    private readonly requeryConfig: PaymentRequeryConfig,
   ) {}
 
   private now(): Date {
-    return this.clock?.now() ?? new Date();
-  }
-
-  private getRequeryConfig(): PaymentRequeryConfig {
-    const cfg = this.requeryConfig ?? DEFAULT_REQUERY_CONFIG;
-    const delays = cfg.delaysMinutes.length > 0 ? cfg.delaysMinutes : DEFAULT_REQUERY_CONFIG.delaysMinutes;
-    const maxAttempts = cfg.maxAttempts > 0 ? cfg.maxAttempts : DEFAULT_REQUERY_CONFIG.maxAttempts;
-    return { delaysMinutes: delays, maxAttempts };
+    return this.clock.now();
   }
 
   private scheduleNextRequery(payment: Payment, now: Date): void {
-    const cfg = this.getRequeryConfig();
+    const { delaysMinutes, maxAttempts } = this.requeryConfig;
     const nextAttempt = payment.requeryCount + 1;
-    if (nextAttempt > cfg.maxAttempts) {
+    if (nextAttempt > maxAttempts) {
       payment.nextRequeryAt = null;
       return;
     }
-    const delayMinutes = cfg.delaysMinutes[Math.min(nextAttempt - 1, cfg.delaysMinutes.length - 1)];
+    const delayMinutes = delaysMinutes[Math.min(nextAttempt - 1, delaysMinutes.length - 1)];
     payment.nextRequeryAt = new Date(now.getTime() + delayMinutes * 60_000);
   }
 
@@ -618,74 +605,64 @@ export class PaymentProcessingService {
 
         const { biller } = await this.billerCatalog.getServiceAndBiller(payment.billerServiceId);
         const gateway = this.gateways.forBiller(biller.code);
+        const requestPayload = { reference: payment.reference, accountRef: payment.accountRef };
         const startedAt = Date.now();
-        let result: BillerPayOutcome;
+        let result: BillerPayOutcome | null = null;
         try {
-          result = await gateway.requery({
-            reference: payment.reference,
-            accountRef: payment.accountRef,
-            amount: payment.amount,
-          });
-        } catch (err) {
+          result = await gateway.requery(requestPayload);
+        } catch {
           await this.paymentAttempts.record({
             paymentId: payment.id,
             attemptType: AttemptType.REQUERY,
-            requestPayload: { reference: payment.reference, accountRef: payment.accountRef, amount: payment.amount },
+            requestPayload,
             outcome: AttemptOutcome.ERROR,
             billerErrorCode: 'BILLER_ERROR',
             durationMs: Date.now() - startedAt,
           });
-          throw err;
         }
 
-        await this.paymentAttempts.record({
-          paymentId: payment.id,
-          attemptType: AttemptType.REQUERY,
-          requestPayload: { reference: payment.reference, accountRef: payment.accountRef, amount: payment.amount },
-          responsePayload: result as unknown as Record<string, unknown>,
-          billerErrorCode: result.outcome === 'REFUSED' ? result.reason : null,
-          outcome:
-            result.outcome === 'CONFIRMED'
-              ? AttemptOutcome.CONFIRMED
-              : result.outcome === 'REFUSED'
-                ? AttemptOutcome.REFUSED
-                : AttemptOutcome.TIMEOUT,
-          durationMs: Date.now() - startedAt,
-        });
+        if (result) {
+          await this.paymentAttempts.record({
+            paymentId: payment.id,
+            attemptType: AttemptType.REQUERY,
+            requestPayload,
+            responsePayload: result as unknown as Record<string, unknown>,
+            billerErrorCode: result.outcome === 'REFUSED' ? result.reason : null,
+            outcome:
+              result.outcome === 'CONFIRMED'
+                ? AttemptOutcome.CONFIRMED
+                : result.outcome === 'REFUSED'
+                  ? AttemptOutcome.REFUSED
+                  : AttemptOutcome.TIMEOUT,
+            durationMs: Date.now() - startedAt,
+          });
+        }
 
-        if (result.outcome === 'CONFIRMED') {
+        payment.requeryCount += 1;
+
+        if (result && result.outcome !== 'TIMEOUT') {
           const applied = await this.applyBillerResultWithManager(manager, {
             reference: payment.reference,
-            outcome: 'CONFIRMED',
-            reason: 'biller confirmed on re-query',
+            outcome: result.outcome,
+            reason:
+              result.outcome === 'CONFIRMED'
+                ? 'biller confirmed on re-query'
+                : result.reason,
             actorUserId: null,
           });
           if (applied.applied) {
-            await this.settleCompletedPayment(manager, applied.payment);
+            if (result.outcome === 'CONFIRMED') {
+              await this.settleCompletedPayment(manager, applied.payment);
+            }
             applied.payment.nextRequeryAt = null;
-            applied.payment.requeryCount = payment.requeryCount + 1;
+            applied.payment.requeryCount = payment.requeryCount;
             await manager.save(applied.payment);
           }
           return true;
         }
 
-        if (result.outcome === 'REFUSED') {
-          const applied = await this.applyBillerResultWithManager(manager, {
-            reference: payment.reference,
-            outcome: 'REFUSED',
-            reason: result.reason,
-            actorUserId: null,
-          });
-          if (applied.applied) {
-            applied.payment.nextRequeryAt = null;
-            applied.payment.requeryCount = payment.requeryCount + 1;
-            await manager.save(applied.payment);
-          }
-          return true;
-        }
-
-        // TIMEOUT / no clear answer: count attempt and schedule next or stop.
-        payment.requeryCount = payment.requeryCount + 1;
+        // TIMEOUT, error or no clear answer: schedule the next attempt, or
+        // stop after the last one and leave the payment Unknown for reconciliation.
         this.scheduleNextRequery(payment, now);
         await manager.save(payment);
         return true;

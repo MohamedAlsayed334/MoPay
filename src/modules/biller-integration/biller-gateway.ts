@@ -46,7 +46,6 @@ export type BillerPayOutcome =
 export interface BillerRequeryRequest {
   reference: string;
   accountRef: string;
-  amount: string;
 }
 
 /**
