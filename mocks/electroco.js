@@ -47,10 +47,23 @@ async function respondToFailureControl(res, control, meter, refuseApplies) {
  */
 export function createElectroCoMock() {
   const payments = [];
+  const injectedSettlementLines = [];
 
   return {
     reset() {
       payments.length = 0;
+      injectedSettlementLines.length = 0;
+    },
+
+    injectSettlementLines(lines) {
+      for (const line of lines ?? []) {
+        injectedSettlementLines.push({
+          reference: String(line.reference ?? ''),
+          meterNumber: String(line.meterNumber ?? line.accountRef ?? ''),
+          amount: String(line.amount ?? ''),
+          paidAt: String(line.paidAt ?? new Date().toISOString()),
+        });
+      }
     },
 
     async handle(req, res, url) {
@@ -126,7 +139,7 @@ export function createElectroCoMock() {
         const date = url.searchParams.get('date') ?? '';
         const lines = [
           'reference,meter_number,amount,paid_at',
-          ...payments
+          ...[...payments, ...injectedSettlementLines]
             .filter((p) => !date || p.paidAt.startsWith(date))
             .map((p) => `${p.reference},${p.meterNumber},${p.amount},${p.paidAt}`),
         ];
