@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { JwtAuthGuard, AuthenticatedRequest } from '../auth/jwt-auth.guard';
 import { PayDto } from './dto/pay.dto';
+import { RequestRefundDto } from './dto/request-refund.dto';
 import { PaymentProcessingService } from './payment-processing.service';
 
 @Controller('payments')
@@ -28,6 +29,20 @@ export class PaymentProcessingController {
       request.user!.sub,
       dto ?? {},
       idempotencyKey,
+    );
+  }
+
+  /** US-27: request a refund of my own Completed payment (PENDING only). */
+  @Post(':reference/refunds')
+  requestRefund(
+    @Req() request: AuthenticatedRequest,
+    @Param('reference') reference: string,
+    @Body() dto: RequestRefundDto,
+  ) {
+    return this.paymentsService.requestRefund(
+      reference,
+      request.user!.sub,
+      dto?.reason,
     );
   }
 

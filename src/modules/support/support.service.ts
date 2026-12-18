@@ -1,5 +1,6 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { AccountsWalletService } from '../accounts-wallet/accounts-wallet.service';
+import { REFUND_PORT, RefundPort, RefundView } from '../accounts-wallet/refund.port';
 import { BillerIntegrationService } from '../biller-integration/biller-integration.service';
 import { PaymentProcessingService } from '../payment-processing/payment-processing.service';
 import {
@@ -13,9 +14,25 @@ export class SupportService {
     private readonly payments: PaymentProcessingService,
     private readonly wallets: AccountsWalletService,
     private readonly billerIntegration: BillerIntegrationService,
+    @Inject(REFUND_PORT)
+    private readonly refunds: RefundPort,
     @Inject(AUDIT_READ_PORT)
     private readonly auditRead: AuditReadPort,
   ) {}
+
+  /** US-27/D-9: support approves a PENDING refund; AW posts the money. */
+  approveRefund(refundId: string, actorUserId: string): Promise<RefundView> {
+    return this.refunds.approveRefund(refundId, actorUserId);
+  }
+
+  /** US-27: support rejects a PENDING refund; no money moves. */
+  rejectRefund(
+    refundId: string,
+    actorUserId: string,
+    reason?: string | null,
+  ): Promise<RefundView> {
+    return this.refunds.rejectRefund(refundId, actorUserId, reason);
+  }
 
   /** US-20: full history for a payment reference, or 404 when unknown. */
   async searchPayment(reference: string) {

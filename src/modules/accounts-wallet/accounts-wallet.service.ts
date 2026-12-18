@@ -21,7 +21,13 @@ import {
 } from '../platform/money/money';
 import { isUuid } from '../platform/validation/uuid';
 import { LedgerBucket, LedgerEntry, LedgerEntryType } from './ledger-entry.entity';
-import { CARD_CLEARING_SYSTEM_CODE, Wallet, WalletKind } from './wallet.entity';
+import {
+  BILLER_CLEARING_SYSTEM_CODE,
+  CARD_CLEARING_SYSTEM_CODE,
+  FEE_INCOME_SYSTEM_CODE,
+  Wallet,
+  WalletKind,
+} from './wallet.entity';
 
 /** Wallet has not enough available funds for the hold (US-31, HC4). */
 export class InsufficientFundsError extends BadRequestException {
@@ -33,9 +39,29 @@ export class InsufficientFundsError extends BadRequestException {
   }
 }
 
+/** D-9: an agent's wallet cannot cover the commission reversal. */
+export class CommissionReversalUncoveredError extends ConflictException {
+  readonly code = 'COMMISSION_REVERSAL_UNCOVERED';
+
+  constructor(message = 'Agent available balance cannot cover the commission reversal') {
+    super({ code: 'COMMISSION_REVERSAL_UNCOVERED', message });
+    this.name = 'CommissionReversalUncoveredError';
+  }
+}
+
 interface MoneyMovementParams {
   actorUserId?: string | null;
   reason?: string;
+}
+
+export interface RefundLedgerParams extends MoneyMovementParams {
+  paymentId: string;
+  refundId: string;
+  amount: string;
+  fee: string;
+  transactionId: string;
+  /** Join the caller's transaction instead of opening a new one. */
+  entityManager?: EntityManager;
 }
 
 export interface HoldParams extends MoneyMovementParams {
@@ -717,6 +743,145 @@ export class AccountsWalletService {
         amount,
         fee,
         paymentId: params.paymentId,
+      },
+    });
+  }
+
+  /**
+   * US-27/D-9: posts the compensating journal for an approved refund in ONE
+   * transaction: payer AVAILABLE +amount +fee, BILLER_CLEARING -amount,
+   * FEE_INCOME -fee, and for any COMMISSION credited on this payment the
+   * agent AVAILABLE -commission and FEE_INCOME +commission. Entries are
+   * aggregated per wallet so the one-operation unique index holds, and all
+   * entries share transactionId + refundId and sum to zero.
+   */
+  async applyRefund(params: RefundLedgerParams): Promise<void> {
+    if (params.entityManager) {
+      await this.applyRefundInTx(params.entityManager, params);
+      return;
+    }
+    await this.dataSource.transaction((manager) =>
+      this.applyRefundInTx(manager, params),
+    );
+  }
+
+  private async applyRefundInTx(
+    manager: EntityManager,
+    params: RefundLedgerParams,
+  ): Promise<void> {
+    const amount = assertPositiveMoney(params.amount);
+    const fee = assertNonNegativeMoney(params.fee);
+    const totalCents = moneyToCents(amount) + moneyToCents(fee);
+
+    await this.assertNoDuplicateOperation(
+      manager,
+      params.paymentId,
+      LedgerEntryType.REFUND,
+    );
+
+    const payerRows = await manager.query(
+      `SELECT wallet_id FROM ledger_entries
+       WHERE payment_id = $1 AND type = $2 AND bucket = $3 AND amount < 0
+       LIMIT 1`,
+      [params.paymentId, LedgerEntryType.SETTLEMENT, LedgerBucket.HELD],
+    );
+    if (!payerRows || payerRows.length === 0) {
+      throw new BadRequestException(
+        'No completed settlement found for this payment',
+      );
+    }
+    const payerWalletId = String(payerRows[0].wallet_id);
+
+    const systemRows = (await manager.query(
+      `SELECT id, system_code FROM wallets
+       WHERE system_code = ANY($1)`,
+      [[BILLER_CLEARING_SYSTEM_CODE, FEE_INCOME_SYSTEM_CODE]],
+    )) as Array<{ id: string; system_code: string }>;
+    const billerWalletId = systemRows.find(
+      (row) => row.system_code === BILLER_CLEARING_SYSTEM_CODE,
+    )?.id;
+    const feeIncomeWalletId = systemRows.find(
+      (row) => row.system_code === FEE_INCOME_SYSTEM_CODE,
+    )?.id;
+    if (!billerWalletId || !feeIncomeWalletId) {
+      throw new BadRequestException('System wallets not seeded');
+    }
+
+    const commissionRows = (await manager.query(
+      `SELECT wallet_id, amount FROM ledger_entries
+       WHERE payment_id = $1 AND type = $2 AND amount > 0`,
+      [params.paymentId, LedgerEntryType.COMMISSION],
+    )) as Array<{ wallet_id: string; amount: string }>;
+    const commissionByWallet = new Map<string, bigint>();
+    for (const row of commissionRows) {
+      const walletId = String(row.wallet_id);
+      commissionByWallet.set(
+        walletId,
+        (commissionByWallet.get(walletId) ?? 0n) + moneyToCents(String(row.amount)),
+      );
+    }
+
+    const impacts = new Map<string, bigint>();
+    const addImpact = (walletId: string, cents: bigint): void => {
+      impacts.set(walletId, (impacts.get(walletId) ?? 0n) + cents);
+    };
+    addImpact(payerWalletId, totalCents);
+    addImpact(billerWalletId, -moneyToCents(amount));
+    addImpact(feeIncomeWalletId, -moneyToCents(fee));
+    for (const [agentWalletId, commissionCents] of commissionByWallet) {
+      addImpact(agentWalletId, -commissionCents);
+      addImpact(feeIncomeWalletId, commissionCents);
+    }
+
+    const walletIds = [...impacts.keys()].sort();
+    for (const walletId of walletIds) {
+      await this.lockWalletRow(manager, walletId);
+    }
+
+    for (const [agentWalletId, commissionCents] of commissionByWallet) {
+      const available = await this.getAvailableBalanceInTx(
+        manager,
+        agentWalletId,
+      );
+      if (moneyToCents(available) < commissionCents) {
+        throw new CommissionReversalUncoveredError();
+      }
+    }
+
+    const entries: Array<Omit<LedgerEntry, 'id' | 'createdAt' | 'wallet'>> = [];
+    for (const walletId of walletIds) {
+      const cents = impacts.get(walletId) ?? 0n;
+      if (cents === 0n) continue;
+      entries.push({
+        transactionId: params.transactionId,
+        walletId,
+        bucket: LedgerBucket.AVAILABLE,
+        amount: centsToMoney(cents),
+        type: LedgerEntryType.REFUND,
+        paymentId: params.paymentId,
+        refundId: params.refundId,
+      });
+    }
+    await this.insertEntries(manager, entries);
+
+    await this.audit.record(manager, {
+      actorUserId: params.actorUserId ?? null,
+      action: 'WALLET_REFUND',
+      entityType: 'LedgerEntry',
+      entityId: params.transactionId,
+      reason: params.reason ?? 'refund approved completed payment',
+      details: {
+        paymentId: params.paymentId,
+        refundId: params.refundId,
+        payerWalletId,
+        billerWalletId,
+        feeIncomeWalletId,
+        amount,
+        fee,
+        total: centsToMoney(totalCents),
+        reversedCommission: centsToMoney(
+          [...commissionByWallet.values()].reduce((acc, value) => acc + value, 0n),
+        ),
       },
     });
   }
