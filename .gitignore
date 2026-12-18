@@ -5,3 +5,4 @@ coverage/
 .env
 *.log
 .deploy-ref
+.paylink-cli-state.json
