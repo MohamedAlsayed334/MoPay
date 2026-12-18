@@ -80,6 +80,8 @@ export class BillerGatewayFactory {
 
 **Factory companion.** The factory is the creational half of this entry: callers never construct an adapter themselves, the ElectroCo API version is chosen in one place, and the v2 change stayed inside `electroco/**`, config and `mocks/`.
 
+**Folder mapping.** `src/modules/biller-integration/` (`biller-gateway.ts`, `biller-gateway.factory.ts`, `electroco/`, `aquaco/`, `topupnet/`).
+
 ## 2. Strategy — Fees and Commissions
 
 **Problem.** Fee rules have four calculation types (FIXED, PERCENT, TIERED, PROMOTION). The plain implementation kept the whole calculation in one `switch` inside `FeesService.calculateFee()`, so every new rule type edited the same method and the method mixed rule ordering with rule math.
@@ -145,6 +147,8 @@ export function createFeeRuleStrategyRegistry(): FeeRuleStrategyRegistry {
 
 `FeesService.calculateFee()` now ends with `this.strategies.get(rule.ruleType).calculate(rule, context)`.
 
+**Folder mapping.** `src/modules/fees/strategies/` (interface, four strategies, registry) with `src/modules/fees/fees.service.ts` as the caller.
+
 ## 3. State — Payment Lifecycle
 
 **Problem.** A payment has eight states and exactly nine allowed transitions. The state machine lived in a constant table and an outcome `switch` inside `PaymentProcessingService`, so the service knew the transition graph and the state classes did not exist.
@@ -204,6 +208,8 @@ export function handlerFor(state: PaymentState): PaymentStateHandler { /* ... */
 ```
 
 `PaymentProcessingService` now uses `handlerFor(payment.state).targetForOutcome(params.outcome)` and `handlerFor(from).allowedTargets().includes(to)`.
+
+**Folder mapping.** `src/modules/payment-processing/payment-states.ts` with `payment-processing.service.ts` as the caller.
 
 ## 4. Chain of Responsibility — Fraud Checks
 
@@ -280,6 +286,8 @@ export class VelocityRule extends AbstractFraudRule {
 }
 ```
 
+**Folder mapping.** `src/modules/fraud/rules/` (base rule, four rules, chain builder) with `src/modules/fraud/fraud.service.ts` as the caller.
+
 ## 5. Observer — Notifications
 
 **Problem.** One payment event fans out to SMS and push. The plain implementation looped over channels and called `sender.send()` directly inside `deliverWithRetry`, so delivery was mixed with channel fan-out and adding a channel touched the retry code.
@@ -330,6 +338,8 @@ for (const observer of this.observers) {
   await this.deliverWithRetry(observer, { target, message, payload });
 }
 ```
+
+**Folder mapping.** `src/modules/notifications/` (`notifications.service.ts`, `notification-sender.port.ts`, `notifications-consumer.service.ts`).
 
 ## Summary
 
