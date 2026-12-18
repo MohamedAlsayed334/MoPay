@@ -5,6 +5,7 @@ import {
   BillerInquiryResult,
   BillerPayOutcome,
   BillerPayRequest,
+  BillerRequeryRequest,
   BillerUnavailableError,
   BillNotFoundError,
 } from '../biller-gateway';
@@ -82,6 +83,37 @@ export class ElectroCoV1Adapter implements BillerGateway {
       outcome: 'CONFIRMED',
       billerReference: String(body.billerReference ?? ''),
     };
+  }
+
+  async requery(request: BillerRequeryRequest): Promise<BillerPayOutcome> {
+    const url = `${this.baseUrl}/electroco/v1/payments/${encodeURIComponent(request.reference)}?meterNumber=${encodeURIComponent(request.accountRef)}`;
+    let response: Response;
+    try {
+      response = await this.request(url, { method: 'GET' });
+    } catch (err) {
+      if (err instanceof BillerUnavailableError) {
+        return { outcome: 'TIMEOUT' };
+      }
+      throw err;
+    }
+    if (response.status === 404) {
+      return { outcome: 'TIMEOUT' };
+    }
+    if (response.status === 422) {
+      const body = await this.parseJson(response).catch(() => ({} as Record<string, unknown>));
+      return { outcome: 'REFUSED', reason: String(body.code ?? 'BILLER_REFUSED') };
+    }
+    if (!response.ok) {
+      return { outcome: 'TIMEOUT' };
+    }
+    const body = await this.parseJson(response);
+    if (body.status === 'PAID') {
+      return { outcome: 'CONFIRMED', billerReference: String(body.billerReference ?? '') };
+    }
+    if (body.status === 'REFUSED') {
+      return { outcome: 'REFUSED', reason: String(body.reason ?? 'BILLER_REFUSED') };
+    }
+    return { outcome: 'TIMEOUT' };
   }
 
   private async request(url: string, init: RequestInit): Promise<Response> {
