@@ -1,15 +1,30 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
  * Smoke tests for the demo clients (issue #68): the CLI must document every
  * command via --help with zero installed dependencies, and the static demo
- * page must exercise the same real endpoints. No API/stack is required.
+ * console must stay split into sectioned assets that call the real API.
+ * No API/stack is required.
  */
 describe('paylink-cli smoke (#68)', () => {
   const cliPath = join(__dirname, '..', 'scripts', 'paylink-cli.js');
-  const frontendPath = join(__dirname, '..', 'frontend', 'index.html');
+  const frontendDir = join(__dirname, '..', 'frontend');
+  const assets = [
+    'css/layout.css',
+    'css/components.css',
+    'js/core.js',
+    'js/customer.js',
+    'js/agent.js',
+    'js/support.js',
+    'js/admin.js',
+    'js/boot.js',
+  ];
+
+  function readFrontend(file: string): string {
+    return readFileSync(join(frontendDir, file), 'utf8');
+  }
 
   function runCli(args: string[]) {
     return spawnSync(process.execPath, [cliPath, ...args], {
@@ -52,9 +67,32 @@ describe('paylink-cli smoke (#68)', () => {
     expect(result.stderr).toContain('Usage:');
   });
 
-  it('the demo frontend exists and calls the real endpoints', () => {
-    expect(existsSync(frontendPath)).toBe(true);
-    const html = readFileSync(frontendPath, 'utf8');
+  it('the demo console is split into linked CSS and role sections', () => {
+    const html = readFrontend('index.html');
+
+    expect(html).toContain('<title>PayLink');
+    for (const asset of assets) {
+      expect(html).toContain(asset);
+    }
+    expect(html).not.toMatch(/<script\s*>/);
+    expect(html).not.toMatch(/<style\b/);
+
+    const scriptOrder = Array.from(
+      html.matchAll(/<script src="([^"]+)"><\/script>/g),
+      (match) => match[1],
+    );
+    expect(scriptOrder).toEqual(assets.filter((asset) => asset.startsWith('js/')));
+
+    for (const role of ['customer', 'agent', 'support', 'admin']) {
+      expect(html).toContain(`data-tab="${role}"`);
+      expect(html).toContain(`id="tab-${role}"`);
+      expect(readFrontend(`js/${role}.js`)).toContain('addEventListener');
+    }
+    expect(readFrontend('js/core.js')).toContain('async function api(');
+  });
+
+  it('the demo console calls the real endpoints', () => {
+    const sources = ['index.html', ...assets].map(readFrontend).join('\n');
     for (const endpoint of [
       '/auth/login',
       '/auth/register',
@@ -64,7 +102,7 @@ describe('paylink-cli smoke (#68)', () => {
       '/payments',
       'Idempotency-Key',
     ]) {
-      expect(html).toContain(endpoint);
+      expect(sources).toContain(endpoint);
     }
   });
 });

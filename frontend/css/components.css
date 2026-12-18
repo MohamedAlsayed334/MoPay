@@ -1,0 +1,270 @@
+/* PayLink operations console — cards, forms, biller picker, tables & API drawer */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 1.2rem 1.3rem;
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-bottom: 0.9rem;
+}
+
+.card h3 { font-size: 1.02rem; margin: 0; }
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.24rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.pill.ok { background: var(--success-bg); color: var(--success); border-color: rgba(16, 185, 129, 0.35); }
+.pill.warn { background: var(--warn-bg); color: var(--warn); border-color: rgba(245, 158, 11, 0.35); }
+.pill.err { background: var(--danger-bg); color: var(--danger); border-color: rgba(239, 68, 68, 0.35); }
+
+label {
+  display: block;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 0.3rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+input, select {
+  width: 100%;
+  padding: 0.55rem 0.72rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.88rem;
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+input:focus, select:focus {
+  outline: 2px solid rgba(16, 185, 129, 0.25);
+  border-color: var(--primary);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.52rem 0.95rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--primary);
+  color: #fff;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+.btn:hover { background: var(--primary-hover); }
+.btn.secondary {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--border);
+}
+.btn.secondary:hover { border-color: var(--muted); }
+.btn.danger { background: var(--danger); color: #fff; }
+.btn.danger:hover { opacity: 0.9; }
+.btn.sm { padding: 0.34rem 0.65rem; font-size: 0.78rem; }
+.btn:disabled { opacity: 0.48; cursor: not-allowed; }
+
+.btn-row { display: flex; flex-wrap: wrap; gap: 0.55rem; margin-top: 0.9rem; }
+
+/* KPI Grid (matches screenshot) */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 0.9rem;
+}
+
+.kpi {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem 1.15rem;
+}
+.kpi .kpi-label {
+  font-size: 0.7rem;
+  color: var(--muted);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.kpi .kpi-val {
+  font-size: 1.45rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  margin-top: 0.35rem;
+}
+.kpi .kpi-sub {
+  font-size: 0.76rem;
+  color: var(--muted);
+  margin-top: 0.35rem;
+}
+
+/* Biller Picker Cards */
+.biller-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 0.9rem;
+}
+
+.biller-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0.85rem 1rem;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+  transition: all 0.14s ease;
+}
+.biller-card:hover { border-color: var(--primary); }
+.biller-card.selected {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.biller-card .biller-name { font-weight: 700; font-size: 0.92rem; }
+.biller-card .biller-meta { font-size: 0.76rem; color: var(--muted); margin-top: 0.2rem; }
+
+/* Bill Summary / Receipt Box */
+.summary-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0.95rem 1.1rem;
+  margin-top: 0.85rem;
+  display: grid;
+  gap: 0.4rem;
+}
+.summary-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.88rem;
+}
+.summary-row.total {
+  border-top: 1px solid var(--border);
+  padding-top: 0.45rem;
+  margin-top: 0.2rem;
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--primary);
+}
+
+/* Tables */
+.table-wrap { overflow-x: auto; }
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  margin-top: 0.5rem;
+}
+th, td {
+  text-align: left;
+  padding: 0.6rem 0.65rem;
+  border-bottom: 1px solid var(--border);
+}
+th {
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.hint { font-size: 0.8rem; color: var(--muted); margin: 0.4rem 0 0; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.79rem; }
+.hidden { display: none !important; }
+
+/* Switch toggle */
+.switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+/* Modal for Sign In / Register */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(2, 6, 23, 0.72);
+  display: grid;
+  place-items: center;
+  z-index: 60;
+  padding: 1rem;
+}
+.modal-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  max-width: 440px;
+  width: 100%;
+  padding: 1.35rem;
+  box-shadow: var(--shadow);
+}
+
+/* Toast & Collapsible API Drawer */
+.toast {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 3.6rem;
+  background: var(--surface);
+  border: 1px solid var(--primary);
+  color: var(--text);
+  padding: 0.65rem 1rem;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  box-shadow: var(--shadow);
+  z-index: 50;
+}
+.toast.err { border-color: var(--danger); color: var(--danger); }
+
+.api-drawer {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: var(--sidebar-bg);
+  border-top: 1px solid var(--border);
+  z-index: 40;
+}
+.api-drawer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.45rem 1.25rem;
+  font-size: 0.78rem;
+}
+.api-drawer pre {
+  margin: 0;
+  padding: 0.85rem 1.25rem;
+  background: #050a14;
+  color: #e2e8f0;
+  font-size: 0.76rem;
+  max-height: 240px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+}
+.api-drawer pre.error { color: #fca5a5; }
