@@ -376,11 +376,15 @@ describeIfPerf('Performance and NFR volume (integration, T24/NFR-1/NFR-2)', () =
     expect(stateMap.get(PaymentState.FundsHeld)).toBe(250);
     expect(stateMap.get(PaymentState.Rejected)).toBe(250);
 
-    // No negative balances across all wallets/buckets.
+    // No negative balances across customer wallets/buckets. System wallets
+    // (CARD_CLEARING) are expected to go negative as the counterparty of
+    // simulated card top-ups, which are outside the hold flow under test.
     const balances = await dataSource.query(`
-      SELECT wallet_id, bucket, SUM(amount)::numeric AS sum
-      FROM ledger_entries
-      GROUP BY wallet_id, bucket
+      SELECT l.wallet_id, l.bucket, SUM(l.amount)::numeric AS sum
+      FROM ledger_entries l
+      JOIN wallets w ON w.id = l.wallet_id
+      WHERE w.system_code IS NULL
+      GROUP BY l.wallet_id, l.bucket
     `);
     for (const row of balances) {
       expect(Number(row.sum)).toBeGreaterThanOrEqual(0);
