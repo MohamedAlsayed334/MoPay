@@ -76,21 +76,12 @@ export class TopUpNetAdapter implements BillerGateway {
     }
 
     if (response.status === 422) {
-      const body = await this.parseJson(response).catch(
-        () => ({} as Record<string, unknown>),
-      );
-      return {
-        outcome: 'REFUSED',
-        reason: String(body.code ?? 'BILLER_REFUSED'),
-      };
+      return this.mapRefusal(await this.optionalJson(response));
     }
     if (!response.ok) {
       return { outcome: 'TIMEOUT' };
     }
-    const body = await this.parseJson(response).catch(
-      () => ({} as Record<string, unknown>),
-    );
-    return this.mapOutcome(body);
+    return this.mapOutcome(await this.optionalJson(response));
   }
 
   async requery(request: BillerRequeryRequest): Promise<BillerPayOutcome> {
@@ -110,24 +101,23 @@ export class TopUpNetAdapter implements BillerGateway {
       return { outcome: 'TIMEOUT' };
     }
     if (response.status === 422) {
-      const body = await this.parseJson(response).catch(
-        () => ({} as Record<string, unknown>),
-      );
-      return {
-        outcome: 'REFUSED',
-        reason: String(body.code ?? 'BILLER_REFUSED'),
-      };
+      return this.mapRefusal(await this.optionalJson(response));
     }
     if (!response.ok) {
       return { outcome: 'TIMEOUT' };
     }
-    const body = await this.parseJson(response).catch(
-      () => ({} as Record<string, unknown>),
-    );
+    const body = await this.optionalJson(response);
     if (String(body.status ?? '').trim().toLowerCase() === 'accepted') {
       return { outcome: 'TIMEOUT' };
     }
     return this.mapOutcome(body);
+  }
+
+  private mapRefusal(body: Record<string, unknown>): BillerPayOutcome {
+    return {
+      outcome: 'REFUSED',
+      reason: String(body.code ?? body.reason ?? 'BILLER_REFUSED'),
+    };
   }
 
   private mapOutcome(body: Record<string, unknown>): BillerPayOutcome {
@@ -174,6 +164,16 @@ export class TopUpNetAdapter implements BillerGateway {
       return (await response.json()) as Record<string, unknown>;
     } catch {
       throw new BillerUnavailableError('TopUpNet returned an invalid response');
+    }
+  }
+
+  private async optionalJson(
+    response: Response,
+  ): Promise<Record<string, unknown>> {
+    try {
+      return await this.parseJson(response);
+    } catch {
+      return {};
     }
   }
 }

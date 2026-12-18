@@ -52,21 +52,23 @@ export function createTopUpNetMock(options = {}) {
     timers.add(timer);
   }
 
-  function sendCallbacks(record) {
+  function callbackPayload(record) {
     const status = callbackStatus(record.phone);
-    const payload = {
+    return {
       reference: record.reference,
       status,
       billerReference: `TU-RCPT-${record.reference}`,
       ...(status === 'failed' ? { reason: 'TOPUPNET_FAILED' } : {}),
     };
-    return (async () => {
+  }
+
+  async function deliverCallbacks(record) {
+    const payload = callbackPayload(record);
+    await postCallback(record.callbackUrl, payload);
+    record.status = payload.status;
+    if (record.phone.includes('DUPCB')) {
       await postCallback(record.callbackUrl, payload);
-      record.status = status;
-      if (record.phone.includes('DUPCB')) {
-        await postCallback(record.callbackUrl, payload);
-      }
-    })();
+    }
   }
 
   return {
@@ -157,7 +159,7 @@ export function createTopUpNetMock(options = {}) {
           acceptedAt: record.acceptedAt,
         });
         if (callbackUrl) {
-          schedule(() => sendCallbacks(record), delayMs);
+          schedule(() => deliverCallbacks(record), delayMs);
         }
         return true;
       }
